@@ -169,7 +169,6 @@ function encodeModelToBinaryVTS() {
   meshList.forEach(m => {
     if (!m.geometry || !m.geometry.attributes.position) return;
     const pos = m.geometry.attributes.position.array;
-    // Merged name (including Drawing Description if synced) is saved directly in .vts
     const nameBytes = new TextEncoder().encode(m.userData.name || 'Part');
     const layerStr = m.userData.cogMeta
       ? `${m.userData.layerName || 'Default'}|${m.userData.cogMeta}`
@@ -269,10 +268,51 @@ function loadBinaryVTSBuffer(buffer) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2B. CADMATIC COG EXCEL SYNC ENGINE (MERGE INTO .VTS)
+// 2B. CADMATIC COG EXCEL SYNC ENGINE (3D CENTROID + XYZ MATCH)
 // ═══════════════════════════════════════════════════════════
 function normalizePartToken(str) {
   return String(str || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+
+function computeMeshCentroid(mesh) {
+  const pos = mesh.geometry && mesh.geometry.attributes && mesh.geometry.attributes.position;
+  if (!pos || pos.count === 0) return null;
+
+  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
+  const cb = new THREE.Vector3(), ab = new THREE.Vector3();
+  const centroid = new THREE.Vector3();
+  let totalArea = 0;
+
+  const idx = mesh.geometry.index;
+  const triCount = idx ? idx.count / 3 : pos.count / 3;
+
+  for (let i = 0; i < triCount; i++) {
+    const i0 = idx ? idx.getX(i * 3) : i * 3;
+    const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
+    const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+
+    vA.fromBufferAttribute(pos, i0).applyMatrix4(mesh.matrixWorld);
+    vB.fromBufferAttribute(pos, i1).applyMatrix4(mesh.matrixWorld);
+    vC.fromBufferAttribute(pos, i2).applyMatrix4(mesh.matrixWorld);
+
+    cb.subVectors(vC, vB);
+    ab.subVectors(vA, vB);
+    const area = cb.cross(ab).length() * 0.5;
+
+    if (area > 0) {
+      centroid.x += ((vA.x + vB.x + vC.x) / 3) * area;
+      centroid.y += ((vA.y + vB.y + vC.y) / 3) * area;
+      centroid.z += ((vA.z + vB.z + vC.z) / 3) * area;
+      totalArea += area;
+    }
+  }
+
+  if (totalArea > 0) {
+    return centroid.divideScalar(totalArea);
+  }
+
+  const box = new THREE.Box3().setFromObject(mesh);
+  return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
 }
 
 function handleCogExcelUpload(evt) {
@@ -285,7 +325,7 @@ function handleCogExcelUpload(evt) {
     return;
   }
 
-  showLoader('Syncing CADMATIC COG Report...');
+  showLoader('Matching 3D COG Coordinates with Excel...');
   const reader = new FileReader();
 
   reader.onload = async function(e) {
@@ -295,21 +335,18 @@ function handleCogExcelUpload(evt) {
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
 
-      // Parse CADMATIC COG Report rows (Cols: A=Part, B=Panel, D=COG L, E=COG B, F=COG H, G=Weight, H=Description)
       let colMap = { part: 0, panel: 1, cogL: 3, cogB: 4, cogH: 5, weight: 6, desc: 7 };
       const cogRecords = [];
 
       rows.forEach((row) => {
         if (!Array.isArray(row) || row.length < 2) return;
-        const c0 = String(row[0] || '').trim();
-        const c7 = String(row[7] || '').trim();
 
-        // Detect header row dynamically if columns shifted
-        if (c0.toLowerCase() === 'part') {
-          row.forEach((cell, idx) => {
-            const h = String(cell || '').trim().toLowerCase();
-            if (h === 'part') colMap.part = idx;
-            else if (h === 'panel') colMap.panel = idx;
+        const lowerCells = row.map(c => String(c || '').trim().toLowerCase());
+        const partIdx = lowerCells.indexOf('part');
+        if (partIdx !== -1 && (lowerCells.includes('panel') || lowerCells.some(h => h.includes('desc')))) {
+          colMap.part = partIdx;
+          lowerCells.forEach((h, idx) => {
+            if (h === 'panel') colMap.panel = idx;
             else if (h.includes('cog l')) colMap.cogL = idx;
             else if (h.includes('cog b')) colMap.cogB = idx;
             else if (h.includes('cog h')) colMap.cogH = idx;
@@ -330,83 +367,66 @@ function handleCogExcelUpload(evt) {
         const cogH = parseFloat(row[colMap.cogH]);
         const weightVal = parseFloat(row[colMap.weight]);
 
-        cogRecords.push({
-          partRaw,
-          normPart: normalizePartToken(partRaw),
-          panel: panelRaw,
-          desc: descRaw,
-          cogL,
-          cogB,
-          cogH,
-          weight: isNaN(weightVal) ? null : weightVal
-        });
+        if (!isNaN(cogL) && !isNaN(cogB) && !isNaN(cogH)) {
+          cogRecords.push({
+            partRaw,
+            panel: panelRaw,
+            desc: descRaw,
+            cogL,
+            cogB,
+            cogH,
+            weight: isNaN(weightVal) ? null : weightVal,
+            used: false
+          });
+        }
       });
 
       if (cogRecords.length === 0) {
-        throw new Error('No valid Part & Description rows found in this Excel sheet.');
+        throw new Error('No valid COG L, B, H coordinates found in this Excel sheet.');
       }
 
-      // Group records by normalized part name
-      const recordsByPart = new Map();
-      cogRecords.forEach(rec => {
-        if (!recordsByPart.has(rec.normPart)) recordsByPart.set(rec.normPart, []);
-        recordsByPart.get(rec.normPart).push(rec);
+      // Compute 3D area-weighted centroid for every mesh and build candidate pairs
+      const pairs = [];
+      meshList.forEach((mesh, mIdx) => {
+        mesh.updateMatrixWorld(true);
+        const c = computeMeshCentroid(mesh);
+        if (!c) return;
+
+        cogRecords.forEach((rec, rIdx) => {
+          const dist = Math.hypot(c.x - rec.cogL, c.y - rec.cogB, c.z - rec.cogH);
+          if (dist <= 150.0) {
+            pairs.push({ mIdx, rIdx, dist });
+          }
+        });
       });
 
+      // Greedy 1-to-1 optimal assignment (closest pairs first)
+      pairs.sort((a, b) => a.dist - b.dist);
+
+      const assignedMeshes = new Set();
       let matchedCount = 0;
-      const box = new THREE.Box3();
-      const center = new THREE.Vector3();
 
-      meshList.forEach(mesh => {
-        const origName = mesh.userData.basePartName || mesh.userData.name || '';
-        mesh.userData.basePartName = origName;
-        const normMeshName = normalizePartToken(origName);
+      pairs.forEach(({ mIdx, rIdx }) => {
+        if (assignedMeshes.has(mIdx) || cogRecords[rIdx].used) return;
+        assignedMeshes.add(mIdx);
+        cogRecords[rIdx].used = true;
 
-        let candidates = recordsByPart.get(normMeshName);
+        const mesh = meshList[mIdx];
+        const rec = cogRecords[rIdx];
+        const origId = mesh.userData.basePartName || mesh.userData.name || '';
+        mesh.userData.basePartName = origId;
 
-        // Partial match fallback (e.g. "SH38_W67_1" matches "W67")
-        if (!candidates) {
-          for (const [k, list] of recordsByPart.entries()) {
-            if (k.length >= 2 && (normMeshName === k || normMeshName.includes('_' + k) || normMeshName.startsWith(k + '_'))) {
-              candidates = list;
-              break;
-            }
-          }
-        }
+        const panelTag = rec.panel ? ` [${rec.panel}]` : '';
+        const idTag = origId ? ` (${origId})` : '';
+        mesh.userData.name = `${rec.partRaw} - ${rec.desc}${panelTag}${idTag}`;
+        if (rec.panel) mesh.userData.layerName = rec.panel;
 
-        if (candidates && candidates.length > 0) {
-          let bestRec = candidates[0];
-
-          // If duplicate part numbers exist (e.g., two F42 parts), match closest COG coordinate
-          if (candidates.length > 1) {
-            box.setFromObject(mesh);
-            box.getCenter(center);
-            let minDist = Infinity;
-            candidates.forEach(c => {
-              if (!isNaN(c.cogL) && !isNaN(c.cogB) && !isNaN(c.cogH)) {
-                const d = Math.hypot(center.x - c.cogL, center.y - c.cogB, center.z - c.cogH);
-                if (d < minDist) {
-                  minDist = d;
-                  bestRec = c;
-                }
-              }
-            });
-          }
-
-          const panelTag = bestRec.panel ? ` [${bestRec.panel}]` : '';
-          mesh.userData.name = `${bestRec.partRaw} - ${bestRec.desc}${panelTag}`;
-          if (bestRec.panel) mesh.userData.layerName = bestRec.panel;
-
-          const wtStr = bestRec.weight !== null ? `${bestRec.weight} KG` : '';
-          const cogStr = (!isNaN(bestRec.cogL) && !isNaN(bestRec.cogB) && !isNaN(bestRec.cogH))
-            ? `COG: ${bestRec.cogL.toFixed(0)}, ${bestRec.cogB.toFixed(0)}, ${bestRec.cogH.toFixed(0)}`
-            : '';
-          mesh.userData.cogMeta = [wtStr, cogStr].filter(Boolean).join(' | ');
-          matchedCount++;
-        }
+        const wtStr = rec.weight !== null ? `${rec.weight} KG` : '';
+        const cogStr = `COG: ${rec.cogL.toFixed(0)}, ${rec.cogB.toFixed(0)}, ${rec.cogH.toFixed(0)}`;
+        mesh.userData.cogMeta = [wtStr, cogStr].filter(Boolean).join(' | ');
+        matchedCount++;
       });
 
-      // Re-encode and overwrite .vts in IndexedDB so merged names persist permanently
       if (currentLoadedFileName) {
         const buf = encodeModelToBinaryVTS();
         if (buf) await saveModelToStorage(currentLoadedFileName, buf);
@@ -419,7 +439,7 @@ function handleCogExcelUpload(evt) {
       const banner = document.getElementById('cog-prompt-banner');
       if (banner) banner.style.display = 'none';
 
-      alert(`✅ COG Sync Complete!\nMerged ${matchedCount} of ${meshList.length} parts with Drawing Names and saved to .VTS.`);
+      alert(`✅ XYZ COG Sync Complete!\nExcel Rows: ${cogRecords.length}\nMatched & Renamed: ${matchedCount} of ${meshList.length} parts\nSaved permanently to .VTS.`);
     } catch (err) {
       alert('COG Excel Sync Error:\n' + err.message);
     } finally {
@@ -1561,15 +1581,12 @@ function handleInspectClick(hit) {
 function isolateAndZoomToPart(targetMesh) {
   if (!targetMesh) return;
 
-  // Hide all other parts so selected part stands out clearly
   meshList.forEach(m => {
     m.visible = (m === targetMesh);
   });
 
-  // Update inspect details and highlight
   handleInspectClick({ object: targetMesh });
 
-  // Smoothly center and zoom camera onto the isolated part
   const box = new THREE.Box3().setFromObject(targetMesh);
   if (!box.isEmpty()) {
     const center = box.getCenter(new THREE.Vector3());
@@ -2078,7 +2095,6 @@ function setupEvents() {
   const fileInp = document.getElementById('file-input');
   if (fileInp) fileInp.addEventListener('change', handleFileSelect);
 
-  // COG Excel upload & skip listeners
   const cogInp = document.getElementById('cog-file-input');
   if (cogInp) cogInp.addEventListener('change', handleCogExcelUpload);
 
