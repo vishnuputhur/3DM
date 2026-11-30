@@ -1,17 +1,19 @@
-const CACHE_VERSION = 'v2.6'; // വേർഷൻ അപ്ഡേറ്റ് ചെയ്തു
+const CACHE_VERSION = 'v2.7'; // കോമ എറർ തിരുത്തി വേർഷൻ അപ്ഡേറ്റ് ചെയ്തു
 const CACHE_NAME = `csl-3d-viewer-${CACHE_VERSION}`;
 
 const ASSETS_TO_CACHE = [
-   './',
+  './',
   './index.html',
+  './forming.html',
   './style.css',
   './app.js',
+  './forming-studio.js',
   './manifest.json',
   './three.min.js',
   './OrbitControls.js',
   './rhino3dm.min.js',
   './rhino3dm.wasm',
-  './xlsx.full.min.js'
+  './xlsx.full.min.js',
   './occt-import-js.js',
   './occt-import-js.wasm',
   './dxf-parser.js',
