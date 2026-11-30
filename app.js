@@ -158,7 +158,7 @@ async function deleteModelFromStorage(name) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2. BINARY VTS STORAGE ENCODER / DECODER (INCLUDES COG METADATA)
+// 2. BINARY VTS STORAGE ENCODER / DECODER (PART, PANEL, WEIGHT, DESC)
 // ═══════════════════════════════════════════════════════════
 function pad4(n) { return (4 - (n % 4)) % 4; }
 
@@ -170,9 +170,15 @@ function encodeModelToBinaryVTS() {
     if (!m.geometry || !m.geometry.attributes.position) return;
     const pos = m.geometry.attributes.position.array;
     const nameBytes = new TextEncoder().encode(m.userData.name || 'Part');
-    const layerStr = m.userData.cogMeta
-      ? `${m.userData.layerName || 'Default'}|${m.userData.cogMeta}`
-      : (m.userData.layerName || 'Default');
+
+    // Pack Panel, Weight, Description into layerBytes separated by '|'
+    const panelVal = m.userData.layerName || 'Default';
+    const weightVal = m.userData.cogWeight || '';
+    const descVal = m.userData.cogDesc || '';
+    const layerStr = (weightVal || descVal)
+      ? `${panelVal}|${weightVal}|${descVal}`
+      : panelVal;
+
     const layerBytes = new TextEncoder().encode(layerStr);
     const color = (m.material && m.material.color) ? m.material.color.getHex() : 0x3b82f6;
 
@@ -235,9 +241,10 @@ function loadBinaryVTSBuffer(buffer) {
     const rawLayer = decoder.decode(new Uint8Array(buffer, offset, layerLen));
     offset += layerLen + pad4(layerLen);
 
-    const splitIdx = rawLayer.indexOf('|');
-    const layer = splitIdx !== -1 ? rawLayer.slice(0, splitIdx) : rawLayer;
-    const cogMeta = splitIdx !== -1 ? rawLayer.slice(splitIdx + 1) : '';
+    const segments = rawLayer.split('|');
+    const layer = segments[0] || 'Default';
+    const cogWeight = segments[1] || '';
+    const cogDesc = segments.slice(2).join('|') || '';
 
     const color = view.getUint32(offset, true); offset += 4;
     const floatCount = view.getUint32(offset, true); offset += 4;
@@ -256,7 +263,13 @@ function loadBinaryVTSBuffer(buffer) {
     });
 
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.userData = { name, layerName: layer, cogMeta, originalColor: color };
+    mesh.userData = {
+      name,
+      layerName: layer,
+      cogWeight,
+      cogDesc,
+      originalColor: color
+    };
 
     modelRoot.add(mesh);
     meshList.push(mesh);
@@ -268,12 +281,8 @@ function loadBinaryVTSBuffer(buffer) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2B. CADMATIC COG EXCEL SYNC ENGINE (3D CENTROID + XYZ MATCH)
+// 2B. CADMATIC COG EXCEL SYNC ENGINE (3D CENTROID MATCH)
 // ═══════════════════════════════════════════════════════════
-function normalizePartToken(str) {
-  return String(str || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-}
-
 function computeMeshCentroid(mesh) {
   const pos = mesh.geometry && mesh.geometry.attributes && mesh.geometry.attributes.position;
   if (!pos || pos.count === 0) return null;
@@ -325,7 +334,7 @@ function handleCogExcelUpload(evt) {
     return;
   }
 
-  showLoader('Matching 3D COG Coordinates with Excel...');
+  showLoader('Matching all 3D parts with CADMATIC COG Report...');
   const reader = new FileReader();
 
   reader.onload = async function(e) {
@@ -375,17 +384,16 @@ function handleCogExcelUpload(evt) {
             cogL,
             cogB,
             cogH,
-            weight: isNaN(weightVal) ? null : weightVal,
+            weight: isNaN(weightVal) ? '' : `${weightVal} KG`,
             used: false
           });
         }
       });
 
       if (cogRecords.length === 0) {
-        throw new Error('No valid COG L, B, H coordinates found in this Excel sheet.');
+        throw new Error('No valid COG rows found in this Excel sheet.');
       }
 
-      // Compute 3D area-weighted centroid for every mesh and build candidate pairs
       const pairs = [];
       meshList.forEach((mesh, mIdx) => {
         mesh.updateMatrixWorld(true);
@@ -394,13 +402,12 @@ function handleCogExcelUpload(evt) {
 
         cogRecords.forEach((rec, rIdx) => {
           const dist = Math.hypot(c.x - rec.cogL, c.y - rec.cogB, c.z - rec.cogH);
-          if (dist <= 150.0) {
+          if (dist <= 2000.0) {
             pairs.push({ mIdx, rIdx, dist });
           }
         });
       });
 
-      // Greedy 1-to-1 optimal assignment (closest pairs first)
       pairs.sort((a, b) => a.dist - b.dist);
 
       const assignedMeshes = new Set();
@@ -413,17 +420,12 @@ function handleCogExcelUpload(evt) {
 
         const mesh = meshList[mIdx];
         const rec = cogRecords[rIdx];
-        const origId = mesh.userData.basePartName || mesh.userData.name || '';
-        mesh.userData.basePartName = origId;
 
-        const panelTag = rec.panel ? ` [${rec.panel}]` : '';
-        const idTag = origId ? ` (${origId})` : '';
-        mesh.userData.name = `${rec.partRaw} - ${rec.desc}${panelTag}${idTag}`;
-        if (rec.panel) mesh.userData.layerName = rec.panel;
-
-        const wtStr = rec.weight !== null ? `${rec.weight} KG` : '';
-        const cogStr = `COG: ${rec.cogL.toFixed(0)}, ${rec.cogB.toFixed(0)}, ${rec.cogH.toFixed(0)}`;
-        mesh.userData.cogMeta = [wtStr, cogStr].filter(Boolean).join(' | ');
+        // Store Part, Panel, Weight, Description cleanly
+        mesh.userData.name = rec.partRaw;
+        mesh.userData.layerName = rec.panel || 'Default';
+        mesh.userData.cogWeight = rec.weight;
+        mesh.userData.cogDesc = rec.desc;
         matchedCount++;
       });
 
@@ -439,7 +441,7 @@ function handleCogExcelUpload(evt) {
       const banner = document.getElementById('cog-prompt-banner');
       if (banner) banner.style.display = 'none';
 
-      alert(`✅ XYZ COG Sync Complete!\nExcel Rows: ${cogRecords.length}\nMatched & Renamed: ${matchedCount} of ${meshList.length} parts\nSaved permanently to .VTS.`);
+      alert(`✅ COG Sync Complete!\nExcel Rows: ${cogRecords.length}\nMatched: ${matchedCount} of ${meshList.length} parts\nSaved permanently to .VTS.`);
     } catch (err) {
       alert('COG Excel Sync Error:\n' + err.message);
     } finally {
@@ -967,7 +969,6 @@ function loadRhinoDoc(doc, originalFileName) {
           const rawPartName = attr ? (attr.name || `Unit_Part_${i + 1}`) : `Unit_Part_${i + 1}`;
           threeMesh.userData = {
             name: rawPartName,
-            basePartName: rawPartName,
             layerName: (attr && attr.layerIndex !== undefined)
               ? (layerNameMap[attr.layerIndex] || `Layer ${attr.layerIndex}`)
               : 'Default',
@@ -992,7 +993,6 @@ function loadRhinoDoc(doc, originalFileName) {
     applyCurrentProfileToMeshes();
     populateColorPalette();
 
-    // Prompt user to sync CADMATIC COG Excel file when opening a .3dm model
     const cogBanner = document.getElementById('cog-prompt-banner');
     if (cogBanner) cogBanner.style.display = 'block';
 
@@ -1539,7 +1539,7 @@ function clearAngleMeasurement() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 11. INSPECT, SMART SEARCH, AUTO-ISOLATE & WEIGHT CALCULATOR
+// 11. INSPECT (PART, PANEL, WEIGHT, DESCRIPTION ONLY) & SEARCH
 // ═══════════════════════════════════════════════════════════
 const STEEL_DENSITY = 7.85e-6;
 
@@ -1549,9 +1549,6 @@ function handleInspectClick(hit) {
     if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
   });
   if (selectedObject.material && selectedObject.material.emissive) selectedObject.material.emissive.setHex(0x38bdf8);
-
-  document.getElementById('meta-part-name').innerText = selectedObject.userData.name || 'Ship Part';
-  document.getElementById('meta-part-layer').innerText = selectedObject.userData.layerName || 'Default';
 
   selectedObject.geometry.computeBoundingBox();
   selectedLocalBox = selectedObject.geometry.boundingBox;
@@ -1565,17 +1562,13 @@ function handleInspectClick(hit) {
   const sortedDims = [size.x, size.y, size.z].sort((a, b) => b - a);
   const L = sortedDims[0], B = sortedDims[1], T = Math.max(sortedDims[2], 0.5);
   const weightKg = (L * B * T * 0.7) * STEEL_DENSITY;
+  const fallbackWeight = (weightKg < 1) ? (weightKg * 1000).toFixed(0) + ' g' : (weightKg < 1000) ? weightKg.toFixed(2) + ' KG' : (weightKg / 1000).toFixed(3) + ' T';
 
-  let weightStr = (weightKg < 1) ? (weightKg * 1000).toFixed(0) + ' g' : (weightKg < 1000) ? weightKg.toFixed(2) + ' KG' : (weightKg / 1000).toFixed(3) + ' T';
-
-  if (selectedObject.userData.cogMeta) {
-    const parts = selectedObject.userData.cogMeta.split('|').map(s => s.trim());
-    document.getElementById('meta-part-weight').innerText = parts[0] || weightStr;
-    document.getElementById('meta-part-perim').innerText = parts[1] ? `${parts[1]} | Perim: ${(2 * (L + B)).toFixed(0)}` : (2 * (L + B)).toFixed(1) + ' mm';
-  } else {
-    document.getElementById('meta-part-weight').innerText = weightStr;
-    document.getElementById('meta-part-perim').innerText = (2 * (L + B)).toFixed(1) + ' mm';
-  }
+  // Display ONLY Part, Panel, Weight, and Description
+  document.getElementById('meta-part-name').innerText = selectedObject.userData.name || 'Ship Part';
+  document.getElementById('meta-part-layer').innerText = selectedObject.userData.layerName || 'Default';
+  document.getElementById('meta-part-weight').innerText = selectedObject.userData.cogWeight || fallbackWeight;
+  document.getElementById('meta-part-perim').innerText = selectedObject.userData.cogDesc || (2 * (L + B)).toFixed(1) + ' mm';
 }
 
 function isolateAndZoomToPart(targetMesh) {
@@ -1619,12 +1612,13 @@ function setupInspectSearch() {
 
     const matches = meshList.filter(m => {
       const n = (m.userData.name || '').toLowerCase();
+      const d = (m.userData.cogDesc || '').toLowerCase();
       const l = (m.userData.layerName || '').toLowerCase();
-      return n.includes(q) || l.includes(q);
+      return n.includes(q) || d.includes(q) || l.includes(q);
     }).slice(0, 25);
 
     if (matches.length === 0) {
-      resultsBox.innerHTML = '<div class="search-res-item"><div class="search-res-sub">No matching part or drawing found</div></div>';
+      resultsBox.innerHTML = '<div class="search-res-item"><div class="search-res-sub">No matching part or description found</div></div>';
       resultsBox.style.display = 'block';
       return;
     }
@@ -1633,12 +1627,17 @@ function setupInspectSearch() {
     matches.forEach(m => {
       const div = document.createElement('div');
       div.className = 'search-res-item';
+      const titleText = m.userData.cogDesc
+        ? `${m.userData.name} — ${m.userData.cogDesc}`
+        : (m.userData.name || 'Part');
+      const subText = `Panel: ${m.userData.layerName || 'Default'}${m.userData.cogWeight ? ' • Weight: ' + m.userData.cogWeight : ''}`;
+
       div.innerHTML = `
-        <div class="search-res-main">${m.userData.name || 'Part'}</div>
-        <div class="search-res-sub">Panel/Layer: ${m.userData.layerName || 'Default'} ${m.userData.cogMeta ? '• ' + m.userData.cogMeta : ''}</div>
+        <div class="search-res-main">${titleText}</div>
+        <div class="search-res-sub">${subText}</div>
       `;
       div.addEventListener('click', () => {
-        searchInp.value = m.userData.name || '';
+        searchInp.value = titleText;
         resultsBox.style.display = 'none';
         isolateAndZoomToPart(m);
       });
