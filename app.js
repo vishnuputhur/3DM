@@ -158,7 +158,7 @@ async function deleteModelFromStorage(name) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2. BINARY VTS STORAGE ENCODER / DECODER
+// 2. BINARY VTS STORAGE ENCODER / DECODER (INCLUDES COG METADATA)
 // ═══════════════════════════════════════════════════════════
 function pad4(n) { return (4 - (n % 4)) % 4; }
 
@@ -169,8 +169,12 @@ function encodeModelToBinaryVTS() {
   meshList.forEach(m => {
     if (!m.geometry || !m.geometry.attributes.position) return;
     const pos = m.geometry.attributes.position.array;
+    // Merged name (including Drawing Description if synced) is saved directly in .vts
     const nameBytes = new TextEncoder().encode(m.userData.name || 'Part');
-    const layerBytes = new TextEncoder().encode(m.userData.layerName || 'Default');
+    const layerStr = m.userData.cogMeta
+      ? `${m.userData.layerName || 'Default'}|${m.userData.cogMeta}`
+      : (m.userData.layerName || 'Default');
+    const layerBytes = new TextEncoder().encode(layerStr);
     const color = (m.material && m.material.color) ? m.material.color.getHex() : 0x3b82f6;
 
     const namePad = pad4(nameBytes.length);
@@ -229,8 +233,12 @@ function loadBinaryVTSBuffer(buffer) {
     offset += nameLen + pad4(nameLen);
 
     const layerLen = view.getUint32(offset, true); offset += 4;
-    const layer = decoder.decode(new Uint8Array(buffer, offset, layerLen));
+    const rawLayer = decoder.decode(new Uint8Array(buffer, offset, layerLen));
     offset += layerLen + pad4(layerLen);
+
+    const splitIdx = rawLayer.indexOf('|');
+    const layer = splitIdx !== -1 ? rawLayer.slice(0, splitIdx) : rawLayer;
+    const cogMeta = splitIdx !== -1 ? rawLayer.slice(splitIdx + 1) : '';
 
     const color = view.getUint32(offset, true); offset += 4;
     const floatCount = view.getUint32(offset, true); offset += 4;
@@ -242,14 +250,14 @@ function loadBinaryVTSBuffer(buffer) {
     geom.computeVertexNormals();
 
     const mat = new THREE.MeshStandardMaterial({
-      color: color, 
-      roughness: 0.35, 
-      metalness: 0.25, 
+      color: color,
+      roughness: 0.35,
+      metalness: 0.25,
       side: THREE.DoubleSide
     });
 
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.userData = { name, layerName: layer, originalColor: color };
+    mesh.userData = { name, layerName: layer, cogMeta, originalColor: color };
 
     modelRoot.add(mesh);
     meshList.push(mesh);
@@ -258,6 +266,175 @@ function loadBinaryVTSBuffer(buffer) {
   calibrateModelView();
   applyCurrentProfileToMeshes();
   populateColorPalette();
+}
+
+// ═══════════════════════════════════════════════════════════
+// 2B. CADMATIC COG EXCEL SYNC ENGINE (MERGE INTO .VTS)
+// ═══════════════════════════════════════════════════════════
+function normalizePartToken(str) {
+  return String(str || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+
+function handleCogExcelUpload(evt) {
+  const file = evt.target.files && evt.target.files[0];
+  if (!file) return;
+
+  if (typeof XLSX === 'undefined') {
+    alert('Excel library (xlsx.full.min.js) not loaded. Please ensure xlsx.full.min.js is in the app folder.');
+    evt.target.value = '';
+    return;
+  }
+
+  showLoader('Syncing CADMATIC COG Report...');
+  const reader = new FileReader();
+
+  reader.onload = async function(e) {
+    try {
+      const data = new Uint8Array(e.target.result);
+      const workbook = XLSX.read(data, { type: 'array' });
+      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
+
+      // Parse CADMATIC COG Report rows (Cols: A=Part, B=Panel, D=COG L, E=COG B, F=COG H, G=Weight, H=Description)
+      let colMap = { part: 0, panel: 1, cogL: 3, cogB: 4, cogH: 5, weight: 6, desc: 7 };
+      const cogRecords = [];
+
+      rows.forEach((row) => {
+        if (!Array.isArray(row) || row.length < 2) return;
+        const c0 = String(row[0] || '').trim();
+        const c7 = String(row[7] || '').trim();
+
+        // Detect header row dynamically if columns shifted
+        if (c0.toLowerCase() === 'part') {
+          row.forEach((cell, idx) => {
+            const h = String(cell || '').trim().toLowerCase();
+            if (h === 'part') colMap.part = idx;
+            else if (h === 'panel') colMap.panel = idx;
+            else if (h.includes('cog l')) colMap.cogL = idx;
+            else if (h.includes('cog b')) colMap.cogB = idx;
+            else if (h.includes('cog h')) colMap.cogH = idx;
+            else if (h === 'weight') colMap.weight = idx;
+            else if (h.includes('desc')) colMap.desc = idx;
+          });
+          return;
+        }
+
+        const partRaw = String(row[colMap.part] || '').trim();
+        const descRaw = String(row[colMap.desc] || '').trim();
+        if (!partRaw || !descRaw) return;
+        if (partRaw.toLowerCase().includes('weight') || partRaw.toLowerCase().includes('project')) return;
+
+        const panelRaw = String(row[colMap.panel] || '').trim();
+        const cogL = parseFloat(row[colMap.cogL]);
+        const cogB = parseFloat(row[colMap.cogB]);
+        const cogH = parseFloat(row[colMap.cogH]);
+        const weightVal = parseFloat(row[colMap.weight]);
+
+        cogRecords.push({
+          partRaw,
+          normPart: normalizePartToken(partRaw),
+          panel: panelRaw,
+          desc: descRaw,
+          cogL,
+          cogB,
+          cogH,
+          weight: isNaN(weightVal) ? null : weightVal
+        });
+      });
+
+      if (cogRecords.length === 0) {
+        throw new Error('No valid Part & Description rows found in this Excel sheet.');
+      }
+
+      // Group records by normalized part name
+      const recordsByPart = new Map();
+      cogRecords.forEach(rec => {
+        if (!recordsByPart.has(rec.normPart)) recordsByPart.set(rec.normPart, []);
+        recordsByPart.get(rec.normPart).push(rec);
+      });
+
+      let matchedCount = 0;
+      const box = new THREE.Box3();
+      const center = new THREE.Vector3();
+
+      meshList.forEach(mesh => {
+        const origName = mesh.userData.basePartName || mesh.userData.name || '';
+        mesh.userData.basePartName = origName;
+        const normMeshName = normalizePartToken(origName);
+
+        let candidates = recordsByPart.get(normMeshName);
+
+        // Partial match fallback (e.g. "SH38_W67_1" matches "W67")
+        if (!candidates) {
+          for (const [k, list] of recordsByPart.entries()) {
+            if (k.length >= 2 && (normMeshName === k || normMeshName.includes('_' + k) || normMeshName.startsWith(k + '_'))) {
+              candidates = list;
+              break;
+            }
+          }
+        }
+
+        if (candidates && candidates.length > 0) {
+          let bestRec = candidates[0];
+
+          // If duplicate part numbers exist (e.g., two F42 parts), match closest COG coordinate
+          if (candidates.length > 1) {
+            box.setFromObject(mesh);
+            box.getCenter(center);
+            let minDist = Infinity;
+            candidates.forEach(c => {
+              if (!isNaN(c.cogL) && !isNaN(c.cogB) && !isNaN(c.cogH)) {
+                const d = Math.hypot(center.x - c.cogL, center.y - c.cogB, center.z - c.cogH);
+                if (d < minDist) {
+                  minDist = d;
+                  bestRec = c;
+                }
+              }
+            });
+          }
+
+          const panelTag = bestRec.panel ? ` [${bestRec.panel}]` : '';
+          mesh.userData.name = `${bestRec.partRaw} - ${bestRec.desc}${panelTag}`;
+          if (bestRec.panel) mesh.userData.layerName = bestRec.panel;
+
+          const wtStr = bestRec.weight !== null ? `${bestRec.weight} KG` : '';
+          const cogStr = (!isNaN(bestRec.cogL) && !isNaN(bestRec.cogB) && !isNaN(bestRec.cogH))
+            ? `COG: ${bestRec.cogL.toFixed(0)}, ${bestRec.cogB.toFixed(0)}, ${bestRec.cogH.toFixed(0)}`
+            : '';
+          mesh.userData.cogMeta = [wtStr, cogStr].filter(Boolean).join(' | ');
+          matchedCount++;
+        }
+      });
+
+      // Re-encode and overwrite .vts in IndexedDB so merged names persist permanently
+      if (currentLoadedFileName) {
+        const buf = encodeModelToBinaryVTS();
+        if (buf) await saveModelToStorage(currentLoadedFileName, buf);
+      }
+
+      if (selectedObject) {
+        handleInspectClick({ object: selectedObject });
+      }
+
+      const banner = document.getElementById('cog-prompt-banner');
+      if (banner) banner.style.display = 'none';
+
+      alert(`✅ COG Sync Complete!\nMerged ${matchedCount} of ${meshList.length} parts with Drawing Names and saved to .VTS.`);
+    } catch (err) {
+      alert('COG Excel Sync Error:\n' + err.message);
+    } finally {
+      evt.target.value = '';
+      hideLoader();
+    }
+  };
+
+  reader.onerror = () => {
+    hideLoader();
+    evt.target.value = '';
+    alert('Failed to read Excel file.');
+  };
+
+  reader.readAsArrayBuffer(file);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -374,8 +551,8 @@ function clearModelScene() {
   resetAllClippingPlanes();
   selectedObject = null;
   selectedLocalBox = null;
-  const formBtn = document.getElementById('btn-forming-iso');
-  if (formBtn) formBtn.style.display = 'none';
+  const banner = document.getElementById('cog-prompt-banner');
+  if (banner) banner.style.display = 'none';
 }
 
 function calibrateModelView() {
@@ -479,7 +656,7 @@ function loadDxfBuffer(textData, fileName) {
 
       const partBuckets = {};
 
-      expandedEntities.forEach((ent, idx) => {
+      expandedEntities.forEach((ent) => {
         const lName = ent.layer || 'Default';
         
         let resolvedColor = 0x38bdf8;
@@ -670,7 +847,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// RHINO 3DM LOADER
+// RHINO 3DM LOADER (PROMPTS FOR CADMATIC COG EXCEL)
 // ═══════════════════════════════════════════════════════════
 function loadRhinoDoc(doc, originalFileName) {
   try {
@@ -767,8 +944,10 @@ function loadRhinoDoc(doc, originalFileName) {
           });
           const threeMesh = new THREE.Mesh(threeGeom, material);
 
+          const rawPartName = attr ? (attr.name || `Unit_Part_${i + 1}`) : `Unit_Part_${i + 1}`;
           threeMesh.userData = {
-            name: attr ? (attr.name || `Unit_Part_${i + 1}`) : `Unit_Part_${i + 1}`,
+            name: rawPartName,
+            basePartName: rawPartName,
             layerName: (attr && attr.layerIndex !== undefined)
               ? (layerNameMap[attr.layerIndex] || `Layer ${attr.layerIndex}`)
               : 'Default',
@@ -792,6 +971,10 @@ function loadRhinoDoc(doc, originalFileName) {
     calibrateModelView();
     applyCurrentProfileToMeshes();
     populateColorPalette();
+
+    // Prompt user to sync CADMATIC COG Excel file when opening a .3dm model
+    const cogBanner = document.getElementById('cog-prompt-banner');
+    if (cogBanner) cogBanner.style.display = 'block';
 
     if (originalFileName) {
       setTimeout(async () => {
@@ -891,7 +1074,8 @@ function findMagneticSnapPoint(screenX, screenY) {
   );
   const raycaster = new THREE.Raycaster();
   raycaster.setFromCamera(mouse, camera);
-  const hits = raycaster.intersectObjects(meshList, false);
+  const visibleMeshes = meshList.filter(m => m.visible);
+  const hits = raycaster.intersectObjects(visibleMeshes, false);
 
   if (hits.length === 0) return null;
 
@@ -951,27 +1135,12 @@ function findMagneticSnapPoint(screenX, screenY) {
   }
 
   if (closestCorner) {
-    return {
-      point: closestCorner,
-      object: hit.object,
-      snapType: 'corner',
-      isCorner: true
-    };
+    return { point: closestCorner, object: hit.object, snapType: 'corner', isCorner: true };
   } else if (closestEdgePt) {
-    return {
-      point: closestEdgePt,
-      object: hit.object,
-      snapType: 'edge',
-      isCorner: false
-    };
+    return { point: closestEdgePt, object: hit.object, snapType: 'edge', isCorner: false };
   }
 
-  return {
-    point: hit.point,
-    object: hit.object,
-    snapType: 'surface',
-    isCorner: false
-  };
+  return { point: hit.point, object: hit.object, snapType: 'surface', isCorner: false };
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1032,7 +1201,6 @@ function renderLoupe(screenX, screenY) {
         loupeCtx.stroke();
       }
       loupeCtx.restore();
-
     } catch (e) {}
   }
 }
@@ -1351,7 +1519,7 @@ function clearAngleMeasurement() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 11. INSPECT & WEIGHT CALCULATOR
+// 11. INSPECT, SMART SEARCH, AUTO-ISOLATE & WEIGHT CALCULATOR
 // ═══════════════════════════════════════════════════════════
 const STEEL_DENSITY = 7.85e-6;
 
@@ -1361,9 +1529,6 @@ function handleInspectClick(hit) {
     if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
   });
   if (selectedObject.material && selectedObject.material.emissive) selectedObject.material.emissive.setHex(0x38bdf8);
-
-  const formBtn = document.getElementById('btn-forming-iso');
-  if (formBtn) formBtn.style.display = 'block';
 
   document.getElementById('meta-part-name').innerText = selectedObject.userData.name || 'Ship Part';
   document.getElementById('meta-part-layer').innerText = selectedObject.userData.layerName || 'Default';
@@ -1382,8 +1547,97 @@ function handleInspectClick(hit) {
   const weightKg = (L * B * T * 0.7) * STEEL_DENSITY;
 
   let weightStr = (weightKg < 1) ? (weightKg * 1000).toFixed(0) + ' g' : (weightKg < 1000) ? weightKg.toFixed(2) + ' KG' : (weightKg / 1000).toFixed(3) + ' T';
-  document.getElementById('meta-part-weight').innerText = weightStr;
-  document.getElementById('meta-part-perim').innerText = (2 * (L + B)).toFixed(1) + ' mm';
+
+  if (selectedObject.userData.cogMeta) {
+    const parts = selectedObject.userData.cogMeta.split('|').map(s => s.trim());
+    document.getElementById('meta-part-weight').innerText = parts[0] || weightStr;
+    document.getElementById('meta-part-perim').innerText = parts[1] ? `${parts[1]} | Perim: ${(2 * (L + B)).toFixed(0)}` : (2 * (L + B)).toFixed(1) + ' mm';
+  } else {
+    document.getElementById('meta-part-weight').innerText = weightStr;
+    document.getElementById('meta-part-perim').innerText = (2 * (L + B)).toFixed(1) + ' mm';
+  }
+}
+
+function isolateAndZoomToPart(targetMesh) {
+  if (!targetMesh) return;
+
+  // Hide all other parts so selected part stands out clearly
+  meshList.forEach(m => {
+    m.visible = (m === targetMesh);
+  });
+
+  // Update inspect details and highlight
+  handleInspectClick({ object: targetMesh });
+
+  // Smoothly center and zoom camera onto the isolated part
+  const box = new THREE.Box3().setFromObject(targetMesh);
+  if (!box.isEmpty()) {
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 250);
+    const dist = maxDim * 2.2;
+
+    controls.target.copy(center);
+    camera.up.set(0, 0, 1);
+    camera.position.set(center.x + dist * 0.85, center.y - dist * 0.85, center.z + dist * 0.75);
+    camera.lookAt(center);
+    controls.enabled = true;
+    controls.update();
+  }
+}
+
+function setupInspectSearch() {
+  const searchInp = document.getElementById('inspect-search-input');
+  const resultsBox = document.getElementById('inspect-search-results');
+  const clearBtn = document.getElementById('btn-clear-search');
+  if (!searchInp || !resultsBox) return;
+
+  searchInp.addEventListener('input', () => {
+    const q = searchInp.value.trim().toLowerCase();
+    if (!q) {
+      resultsBox.style.display = 'none';
+      resultsBox.innerHTML = '';
+      return;
+    }
+
+    const matches = meshList.filter(m => {
+      const n = (m.userData.name || '').toLowerCase();
+      const l = (m.userData.layerName || '').toLowerCase();
+      return n.includes(q) || l.includes(q);
+    }).slice(0, 25);
+
+    if (matches.length === 0) {
+      resultsBox.innerHTML = '<div class="search-res-item"><div class="search-res-sub">No matching part or drawing found</div></div>';
+      resultsBox.style.display = 'block';
+      return;
+    }
+
+    resultsBox.innerHTML = '';
+    matches.forEach(m => {
+      const div = document.createElement('div');
+      div.className = 'search-res-item';
+      div.innerHTML = `
+        <div class="search-res-main">${m.userData.name || 'Part'}</div>
+        <div class="search-res-sub">Panel/Layer: ${m.userData.layerName || 'Default'} ${m.userData.cogMeta ? '• ' + m.userData.cogMeta : ''}</div>
+      `;
+      div.addEventListener('click', () => {
+        searchInp.value = m.userData.name || '';
+        resultsBox.style.display = 'none';
+        isolateAndZoomToPart(m);
+      });
+      resultsBox.appendChild(div);
+    });
+    resultsBox.style.display = 'block';
+  });
+
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      searchInp.value = '';
+      resultsBox.style.display = 'none';
+      meshList.forEach(m => m.visible = true);
+      updateControlsLockState();
+    });
+  }
 }
 
 function highlightAxisDimension(axis) {
@@ -1824,6 +2078,21 @@ function setupEvents() {
   const fileInp = document.getElementById('file-input');
   if (fileInp) fileInp.addEventListener('change', handleFileSelect);
 
+  // COG Excel upload & skip listeners
+  const cogInp = document.getElementById('cog-file-input');
+  if (cogInp) cogInp.addEventListener('change', handleCogExcelUpload);
+
+  const cogInpInspect = document.getElementById('cog-file-input-inspect');
+  if (cogInpInspect) cogInpInspect.addEventListener('change', handleCogExcelUpload);
+
+  const btnCogSkip = document.getElementById('btn-cog-skip');
+  if (btnCogSkip) {
+    btnCogSkip.addEventListener('click', () => {
+      const banner = document.getElementById('cog-prompt-banner');
+      if (banner) banner.style.display = 'none';
+    });
+  }
+
   const btnClrM = document.getElementById('btn-clear-measure');
   if (btnClrM) btnClrM.addEventListener('click', clearMeasurements);
 
@@ -1856,7 +2125,6 @@ function setupEvents() {
   if (btnHidePart) {
     btnHidePart.addEventListener('click', () => {
       if (selectedObject) { selectedObject.visible = false; clearDimensionHelper(); }
-      if (formBtn) formBtn.style.display = 'none';
     });
   }
 
@@ -1864,15 +2132,7 @@ function setupEvents() {
   if (btnIsoPart) {
     btnIsoPart.addEventListener('click', () => {
       if (!selectedObject) return;
-      meshList.forEach(m => m.visible = (m === selectedObject));
-
-      if (formBtn) formBtn.style.display = 'block';
-
-      const b = new THREE.Box3().setFromObject(selectedObject);
-      const c = b.getCenter(new THREE.Vector3());
-      controls.target.copy(c);
-      controls.enabled = true;
-      controls.update();
+      isolateAndZoomToPart(selectedObject);
     });
   }
 
@@ -1881,27 +2141,21 @@ function setupEvents() {
     btnUnhideAll.addEventListener('click', () => {
       meshList.forEach(m => m.visible = true);
       updateControlsLockState();
-
-      if (formBtn) formBtn.style.display = 'none';
     });
   }
 
   // ═══════════════════════════════════════════════════════════
-  // MODULAR BRIDGE: LAUNCH FORMING STUDIO VIA SEPARATE FILE
+  // MODULAR BRIDGE: LAUNCH FORMING STUDIO WITHOUT WARNING BOX
   // ═══════════════════════════════════════════════════════════
   if (formBtn) {
     formBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
 
-      if (!selectedObject || !selectedObject.geometry) {
-        alert('പ്ലേറ്റ് കണ്ടെത്തിയില്ല. Inspect മോഡിൽ ഒരു പ്ലേറ്റിൽ ടാപ്പ് ചെയ്ത ശേഷം FORM അമർത്തുക.');
-        return;
-      }
-
-      // calling the standalone module function in forming-studio.js
-      if (window.openDirectFormingStudio) {
+      if (selectedObject && selectedObject.geometry && window.openDirectFormingStudio) {
         window.openDirectFormingStudio(selectedObject);
+      } else {
+        window.location.href = 'forming.html';
       }
     });
   }
@@ -1931,6 +2185,13 @@ function handleFileSelect(evt) {
   if (!file) return;
 
   const fileName = file.name.toLowerCase();
+  const validExts = ['.3dm', '.vts', '.step', '.stp', '.iges', '.igs', '.dxf', '.3dxf'];
+  if (!validExts.some(ext => fileName.endsWith(ext))) {
+    alert('Unsupported file format. Please select a .3dm, .step, .stp, .iges, .igs, .dxf, .3dxf, or .vts file.');
+    evt.target.value = '';
+    return;
+  }
+
   currentLoadedFileName = fileName;
   document.getElementById('active-file-display').innerText = fileName;
   showLoader('Reading file...');
@@ -1938,7 +2199,7 @@ function handleFileSelect(evt) {
   const reader = new FileReader();
   reader.onerror = () => { hideLoader(); alert('Failed to read file.'); };
 
-  if (fileName.endsWith('.dxf')) {
+  if (fileName.endsWith('.dxf') || fileName.endsWith('.3dxf')) {
     reader.onload = function(e) {
       try {
         loadDxfBuffer(e.target.result, file.name);
@@ -1995,6 +2256,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   setupEvents();
   setupColorPaletteEvents();
   setupSectionCutControls();
+  setupInspectSearch();
   applyQualityProfile(activeProfile);
 
   window.setCameraView = setCameraView;
