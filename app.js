@@ -281,7 +281,7 @@ function loadBinaryVTSBuffer(buffer) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2B. CADMATIC COG EXCEL SYNC ENGINE (3D CENTROID MATCH)
+// 2B. CADMATIC COG EXCEL SYNC ENGINE (AUTO PORT/STBD Y-MIRROR)
 // ═══════════════════════════════════════════════════════════
 function computeMeshCentroid(mesh) {
   const pos = mesh.geometry && mesh.geometry.attributes && mesh.geometry.attributes.position;
@@ -394,20 +394,40 @@ function handleCogExcelUpload(evt) {
         throw new Error('No valid COG rows found in this Excel sheet.');
       }
 
-      const pairs = [];
-      meshList.forEach((mesh, mIdx) => {
+      // Compute 3D centroids for all meshes
+      const meshCentroids = meshList.map((mesh) => {
         mesh.updateMatrixWorld(true);
-        const c = computeMeshCentroid(mesh);
+        return computeMeshCentroid(mesh);
+      });
+
+      // Auto-detect whether Y-axis (Port/Stbd) is mirrored between 3DM and CADMATIC Excel
+      let avgMeshY = 0, validMeshCount = 0;
+      meshCentroids.forEach(c => {
+        if (c) { avgMeshY += c.y; validMeshCount++; }
+      });
+      avgMeshY = validMeshCount ? avgMeshY / validMeshCount : 0;
+
+      let avgExcelB = 0;
+      cogRecords.forEach(r => { avgExcelB += r.cogB; });
+      avgExcelB = avgExcelB / cogRecords.length;
+
+      const ySign = (avgMeshY * avgExcelB < 0) ? -1 : 1;
+
+      // Build all candidate pairs with corrected Y sign
+      const pairs = [];
+      meshCentroids.forEach((c, mIdx) => {
         if (!c) return;
+        const cy = c.y * ySign;
 
         cogRecords.forEach((rec, rIdx) => {
-          const dist = Math.hypot(c.x - rec.cogL, c.y - rec.cogB, c.z - rec.cogH);
+          const dist = Math.hypot(c.x - rec.cogL, cy - rec.cogB, c.z - rec.cogH);
           if (dist <= 2000.0) {
             pairs.push({ mIdx, rIdx, dist });
           }
         });
       });
 
+      // Greedy 1-to-1 optimal assignment (closest pairs matched first)
       pairs.sort((a, b) => a.dist - b.dist);
 
       const assignedMeshes = new Set();
@@ -421,7 +441,6 @@ function handleCogExcelUpload(evt) {
         const mesh = meshList[mIdx];
         const rec = cogRecords[rIdx];
 
-        // Store Part, Panel, Weight, Description cleanly
         mesh.userData.name = rec.partRaw;
         mesh.userData.layerName = rec.panel || 'Default';
         mesh.userData.cogWeight = rec.weight;
@@ -1564,7 +1583,6 @@ function handleInspectClick(hit) {
   const weightKg = (L * B * T * 0.7) * STEEL_DENSITY;
   const fallbackWeight = (weightKg < 1) ? (weightKg * 1000).toFixed(0) + ' g' : (weightKg < 1000) ? weightKg.toFixed(2) + ' KG' : (weightKg / 1000).toFixed(3) + ' T';
 
-  // Display ONLY Part, Panel, Weight, and Description
   document.getElementById('meta-part-name').innerText = selectedObject.userData.name || 'Ship Part';
   document.getElementById('meta-part-layer').innerText = selectedObject.userData.layerName || 'Default';
   document.getElementById('meta-part-weight').innerText = selectedObject.userData.cogWeight || fallbackWeight;
