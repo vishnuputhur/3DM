@@ -10,12 +10,13 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icon-192.png">
 
-  <!-- Offline Local 3D Libraries -->
+  <!-- Offline Local 3D & Excel Libraries -->
   <script src="three.min.js"></script>
   <script src="OrbitControls.js"></script>
   <script src="rhino3dm.min.js"></script>
   <script src="occt-import-js.js"></script>
   <script src="dxf-parser.js"></script>
+  <script src="xlsx.full.min.js"></script>
 
   <!-- External Stylesheet -->
   <link rel="stylesheet" href="style.css">
@@ -26,7 +27,7 @@
       text-size-adjust: 100% !important;
     }
 
-    /* Mobile Screen Fit for Mode Toolbar (Centered & Full-width on mobile, untouched on desktop) */
+    /* Mobile Screen Fit for Mode Toolbar */
     @media (max-width: 767px) {
       .mode-bar {
         display: flex !important;
@@ -81,6 +82,138 @@
     @keyframes pulseBtn {
       from { box-shadow: 0 0 6px rgba(16, 185, 129, 0.45); }
       to { box-shadow: 0 0 14px rgba(52, 211, 153, 0.9); }
+    }
+
+    /* COG Excel Prompt Banner (Shows only when .3dm is opened) */
+    #cog-prompt-banner {
+      display: none;
+      position: fixed;
+      top: 108px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100vw - 24px);
+      max-width: 440px;
+      background: rgba(15, 23, 42, 0.96);
+      color: #f8fafc;
+      border: 1.5px solid #0284c7;
+      border-radius: 10px;
+      padding: 10px 12px;
+      z-index: 9500;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(10px);
+    }
+    .cog-banner-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .cog-banner-text {
+      font-size: 11px;
+      line-height: 1.35;
+    }
+    .cog-banner-text b {
+      color: #38bdf8;
+      display: block;
+      font-size: 11.5px;
+    }
+    .cog-banner-btns {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .btn-cog-upload {
+      background: linear-gradient(135deg, #059669, #047857);
+      color: #fff;
+      border: 1px solid #34d399;
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-cog-skip {
+      background: #1e293b;
+      color: #cbd5e1;
+      border: 1px solid #475569;
+      padding: 6px 9px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* Inspect Smart Search Box */
+    .inspect-search-wrap {
+      position: relative;
+      margin-bottom: 8px;
+    }
+    .inspect-search-row {
+      display: flex;
+      gap: 5px;
+    }
+    #inspect-search-input {
+      flex: 1;
+      padding: 6px 9px;
+      font-size: 11.5px;
+      border-radius: 6px;
+      border: 1px solid #94a3b8;
+      background: #ffffff;
+      color: #0f172a;
+      outline: none;
+    }
+    body.dark-mode #inspect-search-input {
+      background: #0f172a;
+      color: #f8fafc;
+      border-color: #334155;
+    }
+    #inspect-search-results {
+      display: none;
+      position: absolute;
+      bottom: 100%;
+      left: 0;
+      right: 0;
+      max-height: 165px;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid #0284c7;
+      border-radius: 8px;
+      box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.25);
+      z-index: 9600;
+      margin-bottom: 4px;
+    }
+    body.dark-mode #inspect-search-results {
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    .search-res-item {
+      padding: 7px 10px;
+      border-bottom: 1px solid #e2e8f0;
+      cursor: pointer;
+      font-size: 11px;
+    }
+    body.dark-mode .search-res-item {
+      border-bottom-color: #1e293b;
+    }
+    .search-res-item:hover, .search-res-item:active {
+      background: #e0f2fe;
+      color: #0369a1;
+    }
+    body.dark-mode .search-res-item:hover {
+      background: #1e293b;
+      color: #38bdf8;
+    }
+    .search-res-main {
+      font-weight: 700;
+      color: #0284c7;
+    }
+    body.dark-mode .search-res-main {
+      color: #38bdf8;
+    }
+    .search-res-sub {
+      font-size: 9.5px;
+      color: #64748b;
     }
 
     /* ═══════════════════════════════════════════════════════════
@@ -195,11 +328,27 @@
       <label id="btn-open-label" class="btn-action btn-open">
         <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
         <span id="open-label-text">Open</span>
-        <!-- Removed 'accept' restriction so Android System WebView / FreeWebToApk shows .3dm, .step, .stp, .iges, .igs, .dxf, .3dxf, .vts files -->
         <input type="file" id="file-input" style="display:none;">
       </label>
     </div>
   </header>
+
+  <!-- COG EXCEL PROMPT BANNER (APPEARS ONLY WHEN .3DM FILE IS OPENED) -->
+  <div id="cog-prompt-banner">
+    <div class="cog-banner-row">
+      <div class="cog-banner-text">
+        <b>📊 Sync CADMATIC COG Report?</b>
+        Merge drawing names &amp; weights into .vts
+      </div>
+      <div class="cog-banner-btns">
+        <label class="btn-cog-upload">
+          📂 Select Excel
+          <input type="file" id="cog-file-input" style="display:none;">
+        </label>
+        <button type="button" id="btn-cog-skip" class="btn-cog-skip">Skip</button>
+      </div>
+    </div>
+  </div>
 
   <!-- COLLAPSIBLE SIDE COLOR PALETTE -->
   <div id="color-palette-drawer" class="hud-glass">
@@ -344,17 +493,33 @@
     </div>
   </div>
 
-  <!-- INSPECT PANEL -->
+  <!-- INSPECT PANEL WITH SMART PART/DRAWING SEARCH -->
   <div id="inspect-panel" class="panel-bottom panel-inspect hud-glass">
     <div class="panel-head">
       <span class="panel-title" style="color:#e11d48;">Part Dimensions, Girth & Weight</span>
-      <button id="btn-clear-lines" style="background:none; border:none; color:#64748b; font-size:11px; cursor:pointer; text-decoration:underline;">Clear Lines</button>
+      <div style="display:flex; gap:10px; align-items:center;">
+        <label style="color:#059669; font-size:11px; font-weight:700; cursor:pointer; text-decoration:underline;">
+          +COG
+          <input type="file" id="cog-file-input-inspect" style="display:none;">
+        </label>
+        <button id="btn-clear-lines" style="background:none; border:none; color:#64748b; font-size:11px; cursor:pointer; text-decoration:underline;">Clear Lines</button>
+      </div>
     </div>
+
+    <!-- SMART SEARCH BAR (Isolates & Zooms on Match) -->
+    <div class="inspect-search-wrap">
+      <div id="inspect-search-results"></div>
+      <div class="inspect-search-row">
+        <input type="text" id="inspect-search-input" placeholder="🔍 Search Part or Drawing (e.g. W67, Bulkhead Fr. 164)..." autocomplete="off">
+        <button type="button" id="btn-clear-search" style="padding:0 10px; border-radius:6px; border:1px solid #cbd5e1; background:#f1f5f9; color:#475569; font-size:11px; font-weight:700; cursor:pointer;">✕</button>
+      </div>
+    </div>
+
     <div class="part-meta-box">
-      <div class="part-meta-item"><b>Part:</b> <span id="meta-part-name" style="color:#0284c7;">None</span></div>
-      <div class="part-meta-item" style="text-align:right;"><b>Layer:</b> <span id="meta-part-layer" style="color:#0f172a;">--</span></div>
-      <div class="part-meta-item"><b>MS Weight:</b> <span id="meta-part-weight" style="color:#059669; font-weight:800;">--</span></div>
-      <div class="part-meta-item" style="text-align:right;"><b>Girth/Perim:</b> <span id="meta-part-perim" style="color:#d97706; font-weight:800;">--</span></div>
+      <div class="part-meta-item" style="grid-column: span 2;"><b>Part / Drg:</b> <span id="meta-part-name" style="color:#0284c7; font-weight:800;">None</span></div>
+      <div class="part-meta-item"><b>Panel/Layer:</b> <span id="meta-part-layer" style="color:#0f172a;">--</span></div>
+      <div class="part-meta-item" style="text-align:right;"><b>Weight:</b> <span id="meta-part-weight" style="color:#059669; font-weight:800;">--</span></div>
+      <div class="part-meta-item" style="grid-column: span 2;"><b>COG / Perim:</b> <span id="meta-part-perim" style="color:#d97706; font-weight:800;">--</span></div>
     </div>
     <table class="dim-table">
       <thead>
@@ -407,7 +572,7 @@
 
   <div id="info-pill" class="info-pill-container" title="Click for details">
     <div class="info-pill-icon">i</div>
-    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 3.1.0</div>
+    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 3.2.0</div>
   </div>
 
   <div id="loader">
@@ -494,27 +659,9 @@
   <!-- Separate Dedicated Hull Forming Engine -->
   <script src="forming-studio.js"></script>
 
-  <!-- Validate Supported CAD Formats in JS (WebView Friendly) & Sync Forming Button -->
+  <!-- Sync GO TO FORM / SEND TO FORM button safely -->
   <script>
     (function() {
-      // 1. Validate CAD extensions in JS so Android System WebView doesn't gray out files
-      const fileInp = document.getElementById('file-input');
-      if (fileInp) {
-        fileInp.addEventListener('change', function(e) {
-          const file = e.target.files && e.target.files[0];
-          if (!file) return;
-          const validExts = ['.3dm', '.vts', '.step', '.stp', '.iges', '.igs', '.dxf', '.3dxf'];
-          const lowerName = file.name.toLowerCase();
-          const isSupported = validExts.some(ext => lowerName.endsWith(ext));
-          if (!isSupported) {
-            alert('Unsupported file format. Please select a .3dm, .step, .stp, .iges, .igs, .dxf, .3dxf, or .vts file.');
-            e.stopImmediatePropagation();
-            this.value = '';
-          }
-        }, true); // Capture phase runs before app.js listener
-      }
-
-      // 2. Sync GO TO FORM / SEND TO FORM button safely without altering app.js
       const btn = document.getElementById('btn-forming-iso');
       const partNameEl = document.getElementById('meta-part-name');
       if (!btn || !partNameEl) return;
@@ -535,14 +682,6 @@
       const obs = new MutationObserver(updateFormBtnState);
       obs.observe(partNameEl, { childList: true, characterData: true, subtree: true });
       updateFormBtnState();
-
-      // If no part is selected, clicking "GO TO FORM" opens Forming Studio directly
-      btn.addEventListener('click', function() {
-        const name = partNameEl.innerText.trim();
-        if (name === '' || name === 'None') {
-          window.location.href = 'forming.html';
-        }
-      });
     })();
   </script>
 
