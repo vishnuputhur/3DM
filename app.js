@@ -823,7 +823,7 @@ function loadDxfBuffer(textData, fileName) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// STEP & IGES HIGH-PRECISION LOADER
+// STEP & IGES HIGH-PRECISION LOADER (FIXED TYPED ARRAY & VTS)
 // ═══════════════════════════════════════════════════════════
 async function loadStepOrIgesBuffer(buffer, fileName) {
   if (!occtReady || !occtEngine) throw new Error('CAD Module initializing. Please wait...');
@@ -833,23 +833,43 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
 
   try {
     const fileBytes = new Uint8Array(buffer);
-    const isStep = fileName.endsWith('.step') || fileName.endsWith('.stp');
+    const lowerName = fileName.toLowerCase();
+    const isStep = lowerName.endsWith('.step') || lowerName.endsWith('.stp');
 
-    const result = isStep 
-      ? occtEngine.ReadStepFile(fileBytes, null) 
+    const result = isStep
+      ? occtEngine.ReadStepFile(fileBytes, null)
       : occtEngine.ReadIgesFile(fileBytes, null);
 
-    if (!result || !result.success) throw new Error('Failed to parse CAD file structure.');
+    if (!result || !result.success || !result.meshes || result.meshes.length === 0) {
+      throw new Error('Failed to parse CAD file structure or no geometry found.');
+    }
 
     result.meshes.forEach((m, idx) => {
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
-      if (m.attributes.normal) geom.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3));
-      else geom.computeVertexNormals();
-      if (m.index) geom.setIndex(new THREE.BufferAttribute(m.index.array, 1));
+      if (!m.attributes || !m.attributes.position || !m.attributes.position.array) return;
+
+      let geom = new THREE.BufferGeometry();
+      const posTyped = new Float32Array(m.attributes.position.array);
+      geom.setAttribute('position', new THREE.BufferAttribute(posTyped, 3));
+
+      if (m.attributes.normal && m.attributes.normal.array) {
+        const normTyped = new Float32Array(m.attributes.normal.array);
+        geom.setAttribute('normal', new THREE.BufferAttribute(normTyped, 3));
+      }
+
+      if (m.index && m.index.array && m.index.array.length > 0) {
+        const idxTyped = new Uint32Array(m.index.array);
+        geom.setIndex(new THREE.BufferAttribute(idxTyped, 1));
+        geom = geom.toNonIndexed();
+      }
+
+      if (!geom.attributes.normal) {
+        geom.computeVertexNormals();
+      }
 
       let col = new THREE.Color(0x38bdf8);
-      if (m.color) col = new THREE.Color(m.color[0], m.color[1], m.color[2]);
+      if (m.color && m.color.length >= 3) {
+        col = new THREE.Color(m.color[0], m.color[1], m.color[2]);
+      }
 
       const mat = new THREE.MeshStandardMaterial({
         color: col,
@@ -868,6 +888,10 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
       modelRoot.add(mesh);
       meshList.push(mesh);
     });
+
+    if (meshList.length === 0) {
+      throw new Error('No renderable solid bodies found in this CAD file.');
+    }
 
     calibrateModelView();
     applyCurrentProfileToMeshes();
