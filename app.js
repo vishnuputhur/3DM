@@ -162,122 +162,416 @@ async function deleteModelFromStorage(name) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2. BINARY VTS STORAGE ENCODER / DECODER (PART, PANEL, WEIGHT, DESC)
+// 2. VTS SECURITY CORE (LOSSLESS INDEXING + PURE-JS CIPHER + ANTI-TAMPER)
 // ═══════════════════════════════════════════════════════════
 function pad4(n) { return (4 - (n % 4)) % 4; }
 
+const VTS_SECURITY_CORE = (() => {
+  // Internal Master Keys (Pure-JS, APK WebView file:// compatible)
+  const K0 = 0x56544053;
+  const K1 = 0x4f465439;
+  const K2 = 0x9e3779b9;
+  const K3 = 0x85ebca6b;
+
+  function mix32(h) {
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    return h >>> 0;
+  }
+
+  function computeIntegrityTag(headerView, payloadBytes) {
+    let h0 = mix32(K0 ^ headerView.getUint32(4, true) ^ headerView.getUint32(8, true));
+    let h1 = mix32(K1 ^ headerView.getUint32(12, true) ^ headerView.getUint32(16, true));
+    let h2 = mix32(K2 ^ payloadBytes.length);
+
+    const wordLen = payloadBytes.length >>> 2;
+    const words = new Uint32Array(payloadBytes.buffer, payloadBytes.byteOffset, wordLen);
+
+    for (let i = 0; i < wordLen; i++) {
+      const w = words[i];
+      h0 = mix32(h0 ^ w);
+      h1 = mix32(h1 + ((w << 7) | (w >>> 25)));
+      h2 = mix32(h2 ^ (w + K3));
+    }
+
+    const tailStart = wordLen << 2;
+    for (let i = tailStart; i < payloadBytes.length; i++) {
+      const b = payloadBytes[i];
+      h0 = mix32(h0 ^ (b << ((i & 3) * 8)));
+      h1 = mix32(h1 + b + K2);
+      h2 = mix32(h2 ^ (b * 0x01000193));
+    }
+
+    return [h0 >>> 0, h1 >>> 0, h2 >>> 0];
+  }
+
+  function transformKeystream(bytes, n0, n1) {
+    let s0 = mix32(K0 ^ n0);
+    let s1 = mix32(K1 ^ n1);
+    let s2 = mix32(K2 ^ n0 ^ n1);
+    let s3 = mix32(K3 + (n0 ^ 0xa5a5a5a5));
+
+    const wordLen = bytes.length >>> 2;
+    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordLen);
+
+    for (let i = 0; i < wordLen; i++) {
+      let t = s3;
+      const s = s0;
+      s3 = s2;
+      s2 = s1;
+      s1 = s;
+      t ^= t << 11;
+      t ^= t >>> 8;
+      s0 = (t ^ s ^ (s >>> 19)) >>> 0;
+      const ks = (s0 + mix32(s1 + i)) >>> 0;
+      words[i] = (words[i] ^ ks) >>> 0;
+    }
+
+    const tailStart = wordLen << 2;
+    if (tailStart < bytes.length) {
+      let t = s3;
+      const s = s0;
+      t ^= t << 11;
+      t ^= t >>> 8;
+      const finalWord = ((t ^ s ^ (s >>> 19)) + mix32(s1 + wordLen)) >>> 0;
+      for (let i = tailStart; i < bytes.length; i++) {
+        const shift = (i - tailStart) * 8;
+        bytes[i] ^= (finalWord >>> shift) & 0xff;
+      }
+    }
+  }
+
+  function isLegacyVTS1(u8) {
+    return u8 && u8.length >= 8 && u8[0] === 0x56 && u8[1] === 0x54 && u8[2] === 0x53 && u8[3] === 0x31;
+  }
+
+  function isSecureVTS2(u8) {
+    return u8 && u8.length >= 32 && u8[0] === 0x56 && u8[1] === 0x54 && u8[2] === 0x53 && u8[3] === 0x32;
+  }
+
+  function isVTSBuffer(u8) {
+    return isSecureVTS2(u8) || isLegacyVTS1(u8);
+  }
+
+  // Lossless Vertex Deduplication (Exact 32-bit float bit-match)
+  function deduplicateMeshGeometry(mesh) {
+    const geom = mesh.geometry;
+    const posAttr = geom && geom.attributes && geom.attributes.position;
+    if (!posAttr || posAttr.count === 0) return null;
+
+    const idxAttr = geom.index;
+    const totalVerts = idxAttr ? idxAttr.count : posAttr.count;
+    if (totalVerts === 0) return null;
+
+    const f32 = new Float32Array(3);
+    const u32 = new Uint32Array(f32.buffer);
+    const vertMap = new Map();
+    const uniqueCoords = [];
+    const indexList = new Uint32Array(totalVerts);
+
+    for (let i = 0; i < totalVerts; i++) {
+      const srcIdx = idxAttr ? idxAttr.getX(i) : i;
+      const rx = posAttr.getX(srcIdx);
+      const ry = posAttr.getY(srcIdx);
+      const rz = posAttr.getZ(srcIdx);
+
+      const x = rx === 0 ? 0 : rx;
+      const y = ry === 0 ? 0 : ry;
+      const z = rz === 0 ? 0 : rz;
+
+      f32[0] = x;
+      f32[1] = y;
+      f32[2] = z;
+
+      const key = `${u32[0]}_${u32[1]}_${u32[2]}`;
+      let mappedIdx = vertMap.get(key);
+      if (mappedIdx === undefined) {
+        mappedIdx = uniqueCoords.length / 3;
+        vertMap.set(key, mappedIdx);
+        uniqueCoords.push(x, y, z);
+      }
+      indexList[i] = mappedIdx;
+    }
+
+    const uniqueVertCount = uniqueCoords.length / 3;
+    const useUint32Indices = uniqueVertCount > 65535;
+    const compactIndices = useUint32Indices ? indexList : new Uint16Array(indexList);
+
+    return {
+      uniqueVerts: new Float32Array(uniqueCoords),
+      uniqueVertCount,
+      indices: compactIndices,
+      indexCount: totalVerts,
+      useUint32Indices,
+      isLineSegments: Boolean(mesh.isLineSegments)
+    };
+  }
+
+  function encode(meshes) {
+    const encoder = new TextEncoder();
+    const packedParts = [];
+    let payloadBytesLen = 4; // partCount (uint32)
+
+    meshes.forEach((m) => {
+      const dedup = deduplicateMeshGeometry(m);
+      if (!dedup) return;
+
+      const nameBytes = encoder.encode(m.userData.name || 'Part');
+      const panelVal = m.userData.layerName || 'Default';
+      const weightVal = m.userData.cogWeight || '';
+      const descVal = m.userData.cogDesc || '';
+      const metaStr = (weightVal || descVal) ? `${panelVal}|${weightVal}|${descVal}` : panelVal;
+      const metaBytes = encoder.encode(metaStr);
+
+      const color = (m.material && m.material.color) ? m.material.color.getHex() : 0x3b82f6;
+      const namePad = pad4(nameBytes.length);
+      const metaPad = pad4(metaBytes.length);
+      const idxByteLen = dedup.indices.byteLength;
+      const idxPad = pad4(idxByteLen);
+
+      payloadBytesLen +=
+        4 + nameBytes.length + namePad +
+        4 + metaBytes.length + metaPad +
+        16 + // color, flags, uniqueVertCount, indexCount
+        dedup.uniqueVerts.byteLength +
+        idxByteLen + idxPad;
+
+      packedParts.push({
+        nameBytes, namePad,
+        metaBytes, metaPad,
+        color,
+        dedup,
+        idxPad
+      });
+    });
+
+    if (packedParts.length === 0) return null;
+
+    const totalBuffer = new ArrayBuffer(32 + payloadBytesLen);
+    const fullU8 = new Uint8Array(totalBuffer);
+    const headerView = new DataView(totalBuffer, 0, 32);
+    const payloadU8 = new Uint8Array(totalBuffer, 32, payloadBytesLen);
+    const payloadView = new DataView(totalBuffer, 32, payloadBytesLen);
+
+    // Write Plaintext Payload
+    payloadView.setUint32(0, packedParts.length, true);
+    let offset = 4;
+
+    packedParts.forEach((p) => {
+      payloadView.setUint32(offset, p.nameBytes.length, true); offset += 4;
+      payloadU8.set(p.nameBytes, offset); offset += p.nameBytes.length + p.namePad;
+
+      payloadView.setUint32(offset, p.metaBytes.length, true); offset += 4;
+      payloadU8.set(p.metaBytes, offset); offset += p.metaBytes.length + p.metaPad;
+
+      const flags = (p.dedup.isLineSegments ? 1 : 0) | (p.dedup.useUint32Indices ? 2 : 0);
+      payloadView.setUint32(offset, p.color, true); offset += 4;
+      payloadView.setUint32(offset, flags, true); offset += 4;
+      payloadView.setUint32(offset, p.dedup.uniqueVertCount, true); offset += 4;
+      payloadView.setUint32(offset, p.dedup.indexCount, true); offset += 4;
+
+      new Float32Array(totalBuffer, 32 + offset, p.dedup.uniqueVerts.length).set(p.dedup.uniqueVerts);
+      offset += p.dedup.uniqueVerts.byteLength;
+
+      if (p.dedup.useUint32Indices) {
+        new Uint32Array(totalBuffer, 32 + offset, p.dedup.indexCount).set(p.dedup.indices);
+      } else {
+        new Uint16Array(totalBuffer, 32 + offset, p.dedup.indexCount).set(p.dedup.indices);
+      }
+      offset += p.dedup.indices.byteLength + p.idxPad;
+    });
+
+    // Build 32-Byte Header with Fresh Random Nonce
+    const nonce0 = (((Math.random() * 0xffffffff) >>> 0) ^ ((Date.now() & 0xffffffff) >>> 0)) >>> 0;
+    const nonce1 = (((Math.random() * 0xffffffff) >>> 0) ^ (((performance.now() * 1000) | 0) >>> 0)) >>> 0;
+
+    fullU8[0] = 0x56; fullU8[1] = 0x54; fullU8[2] = 0x53; fullU8[3] = 0x32; // "VTS2"
+    headerView.setUint32(4, 0x00020001, true);
+    headerView.setUint32(8, nonce0, true);
+    headerView.setUint32(12, nonce1, true);
+    headerView.setUint32(16, payloadBytesLen, true);
+
+    // Encrypt Payload In-Place
+    transformKeystream(payloadU8, nonce0, nonce1);
+
+    // Compute 96-bit Anti-Tamper Integrity Tag
+    const [mac0, mac1, mac2] = computeIntegrityTag(headerView, payloadU8);
+    headerView.setUint32(20, mac0, true);
+    headerView.setUint32(24, mac1, true);
+    headerView.setUint32(28, mac2, true);
+
+    return totalBuffer;
+  }
+
+  function decodeLegacyVTS1(buffer) {
+    const view = new DataView(buffer);
+    const partCount = view.getUint32(4, true);
+    let offset = 8;
+    const decoder = new TextDecoder();
+    const items = [];
+
+    for (let i = 0; i < partCount; i++) {
+      const nameLen = view.getUint32(offset, true); offset += 4;
+      const name = decoder.decode(new Uint8Array(buffer, offset, nameLen));
+      offset += nameLen + pad4(nameLen);
+
+      const layerLen = view.getUint32(offset, true); offset += 4;
+      const rawLayer = decoder.decode(new Uint8Array(buffer, offset, layerLen));
+      offset += layerLen + pad4(layerLen);
+
+      const segments = rawLayer.split('|');
+      const layer = segments[0] || 'Default';
+      const cogWeight = segments[1] || '';
+      const cogDesc = segments.slice(2).join('|') || '';
+
+      const color = view.getUint32(offset, true); offset += 4;
+      const floatCount = view.getUint32(offset, true); offset += 4;
+      const floatData = new Float32Array(buffer.slice(offset, offset + floatCount * 4));
+      offset += floatCount * 4;
+
+      items.push({ name, layer, cogWeight, cogDesc, color, floatData, isLineSegments: false });
+    }
+    return items;
+  }
+
+  function decodeSecureVTS2(buffer) {
+    if (buffer.byteLength < 36) {
+      throw new Error('Security Alert: Corrupted VTS2 header.');
+    }
+
+    const headerView = new DataView(buffer, 0, 32);
+    const nonce0 = headerView.getUint32(8, true);
+    const nonce1 = headerView.getUint32(12, true);
+    const expectedPayloadLen = headerView.getUint32(16, true);
+
+    if (buffer.byteLength !== 32 + expectedPayloadLen) {
+      throw new Error('Security Alert: VTS file size mismatch (tampered or truncated).');
+    }
+
+    // Copy payload so caller buffer isn't mutated unexpectedly
+    const payloadCopy = new Uint8Array(buffer.slice(32));
+    const [calc0, calc1, calc2] = computeIntegrityTag(headerView, payloadCopy);
+
+    const stored0 = headerView.getUint32(20, true);
+    const stored1 = headerView.getUint32(24, true);
+    const stored2 = headerView.getUint32(28, true);
+
+    if (calc0 !== stored0 || calc1 !== stored1 || calc2 !== stored2) {
+      throw new Error('Security Alert: VTS file integrity check failed (file modified or corrupted).');
+    }
+
+    // Decrypt Payload
+    transformKeystream(payloadCopy, nonce0, nonce1);
+
+    const pBuf = payloadCopy.buffer;
+    const pView = new DataView(pBuf);
+    const decoder = new TextDecoder();
+
+    const partCount = pView.getUint32(0, true);
+    let offset = 4;
+    const items = [];
+
+    for (let i = 0; i < partCount; i++) {
+      const nameLen = pView.getUint32(offset, true); offset += 4;
+      const name = decoder.decode(new Uint8Array(pBuf, offset, nameLen));
+      offset += nameLen + pad4(nameLen);
+
+      const metaLen = pView.getUint32(offset, true); offset += 4;
+      const rawMeta = decoder.decode(new Uint8Array(pBuf, offset, metaLen));
+      offset += metaLen + pad4(metaLen);
+
+      const segments = rawMeta.split('|');
+      const layer = segments[0] || 'Default';
+      const cogWeight = segments[1] || '';
+      const cogDesc = segments.slice(2).join('|') || '';
+
+      const color = pView.getUint32(offset, true); offset += 4;
+      const flags = pView.getUint32(offset, true); offset += 4;
+      const uniqueVertCount = pView.getUint32(offset, true); offset += 4;
+      const indexCount = pView.getUint32(offset, true); offset += 4;
+
+      const isLineSegments = (flags & 1) !== 0;
+      const useUint32Indices = (flags & 2) !== 0;
+
+      const uniqueVerts = new Float32Array(pBuf, offset, uniqueVertCount * 3);
+      offset += uniqueVertCount * 3 * 4;
+
+      let indices;
+      if (useUint32Indices) {
+        indices = new Uint32Array(pBuf, offset, indexCount);
+        offset += indexCount * 4;
+      } else {
+        indices = new Uint16Array(pBuf, offset, indexCount);
+        offset += indexCount * 2 + pad4(indexCount * 2);
+      }
+
+      // Reconstruct exact lossless Float32 position buffer
+      const floatData = new Float32Array(indexCount * 3);
+      for (let k = 0; k < indexCount; k++) {
+        const vi = indices[k] * 3;
+        const dst = k * 3;
+        floatData[dst] = uniqueVerts[vi];
+        floatData[dst + 1] = uniqueVerts[vi + 1];
+        floatData[dst + 2] = uniqueVerts[vi + 2];
+      }
+
+      items.push({ name, layer, cogWeight, cogDesc, color, floatData, isLineSegments });
+    }
+
+    return items;
+  }
+
+  function decode(buffer) {
+    const u8 = new Uint8Array(buffer);
+    if (isSecureVTS2(u8)) return decodeSecureVTS2(buffer);
+    if (isLegacyVTS1(u8)) return decodeLegacyVTS1(buffer);
+    throw new Error('Invalid or unrecognized .vts file signature.');
+  }
+
+  return { encode, decode, isVTSBuffer, isLegacyVTS1 };
+})();
+
 function encodeModelToBinaryVTS() {
-  let totalBytes = 8;
-  const parts = [];
-
-  meshList.forEach(m => {
-    if (!m.geometry || !m.geometry.attributes.position) return;
-    const pos = m.geometry.attributes.position.array;
-    const nameBytes = new TextEncoder().encode(m.userData.name || 'Part');
-
-    // Pack Panel, Weight, Description into layerBytes separated by '|'
-    const panelVal = m.userData.layerName || 'Default';
-    const weightVal = m.userData.cogWeight || '';
-    const descVal = m.userData.cogDesc || '';
-    const layerStr = (weightVal || descVal)
-      ? `${panelVal}|${weightVal}|${descVal}`
-      : panelVal;
-
-    const layerBytes = new TextEncoder().encode(layerStr);
-    const color = (m.material && m.material.color) ? m.material.color.getHex() : 0x3b82f6;
-
-    const namePad = pad4(nameBytes.length);
-    const layerPad = pad4(layerBytes.length);
-
-    totalBytes += 4 + nameBytes.length + namePad +
-                  4 + layerBytes.length + layerPad +
-                  4 + 4 + (pos.length * 4);
-
-    parts.push({ nameBytes, namePad, layerBytes, layerPad, color, pos });
-  });
-
-  if (parts.length === 0) return null;
-
-  const buffer = new ArrayBuffer(totalBytes);
-  const view = new DataView(buffer);
-  const uint8 = new Uint8Array(buffer);
-
-  uint8[0] = 0x56; uint8[1] = 0x54; uint8[2] = 0x53; uint8[3] = 0x31;
-  view.setUint32(4, parts.length, true);
-
-  let offset = 8;
-  parts.forEach(p => {
-    view.setUint32(offset, p.nameBytes.length, true); offset += 4;
-    uint8.set(p.nameBytes, offset); offset += p.nameBytes.length + p.namePad;
-
-    view.setUint32(offset, p.layerBytes.length, true); offset += 4;
-    uint8.set(p.layerBytes, offset); offset += p.layerBytes.length + p.layerPad;
-
-    view.setUint32(offset, p.color, true); offset += 4;
-    view.setUint32(offset, p.pos.length, true); offset += 4;
-
-    new Float32Array(buffer, offset, p.pos.length).set(p.pos);
-    offset += p.pos.length * 4;
-  });
-
-  return buffer;
+  return VTS_SECURITY_CORE.encode(meshList);
 }
 
 function loadBinaryVTSBuffer(buffer) {
-  const uint8 = new Uint8Array(buffer);
-  if (uint8[0] !== 0x56 || uint8[1] !== 0x54 || uint8[2] !== 0x53 || uint8[3] !== 0x31) {
-    throw new Error('Invalid .vts signature.');
-  }
-
+  const parts = VTS_SECURITY_CORE.decode(buffer);
   clearModelScene();
 
-  const view = new DataView(buffer);
-  const partCount = view.getUint32(4, true);
-  let offset = 8;
-  const decoder = new TextDecoder();
-
-  for (let i = 0; i < partCount; i++) {
-    const nameLen = view.getUint32(offset, true); offset += 4;
-    const name = decoder.decode(new Uint8Array(buffer, offset, nameLen));
-    offset += nameLen + pad4(nameLen);
-
-    const layerLen = view.getUint32(offset, true); offset += 4;
-    const rawLayer = decoder.decode(new Uint8Array(buffer, offset, layerLen));
-    offset += layerLen + pad4(layerLen);
-
-    const segments = rawLayer.split('|');
-    const layer = segments[0] || 'Default';
-    const cogWeight = segments[1] || '';
-    const cogDesc = segments.slice(2).join('|') || '';
-
-    const color = view.getUint32(offset, true); offset += 4;
-    const floatCount = view.getUint32(offset, true); offset += 4;
-    const floatData = new Float32Array(buffer.slice(offset, offset + floatCount * 4));
-    offset += floatCount * 4;
-
+  parts.forEach((p) => {
     const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(floatData, 3));
-    geom.computeVertexNormals();
+    geom.setAttribute('position', new THREE.BufferAttribute(p.floatData, 3));
 
-    const mat = new THREE.MeshStandardMaterial({
-      color: color,
-      roughness: 0.35,
-      metalness: 0.25,
-      side: THREE.DoubleSide
-    });
+    let obj3d;
+    if (p.isLineSegments) {
+      const lineMat = new THREE.LineBasicMaterial({ color: p.color, linewidth: 1.5 });
+      obj3d = new THREE.LineSegments(geom, lineMat);
+    } else {
+      geom.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        color: p.color,
+        roughness: 0.35,
+        metalness: 0.25,
+        side: THREE.DoubleSide
+      });
+      obj3d = new THREE.Mesh(geom, mat);
+    }
 
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.userData = {
-      name,
-      layerName: layer,
-      cogWeight,
-      cogDesc,
-      originalColor: color
+    obj3d.userData = {
+      name: p.name,
+      layerName: p.layer,
+      cogWeight: p.cogWeight,
+      cogDesc: p.cogDesc,
+      originalColor: p.color
     };
 
-    modelRoot.add(mesh);
-    meshList.push(mesh);
-  }
+    modelRoot.add(obj3d);
+    meshList.push(obj3d);
+  });
 
   calibrateModelView();
   applyCurrentProfileToMeshes();
@@ -2267,7 +2561,7 @@ async function showRecentModal() {
       setTimeout(() => {
         try {
           const u8 = new Uint8Array(item.buffer);
-          if (u8.length >= 4 && u8[0] === 0x56 && u8[1] === 0x54 && u8[2] === 0x53 && u8[3] === 0x31) {
+          if (VTS_SECURITY_CORE.isVTSBuffer(u8)) {
             loadBinaryVTSBuffer(item.buffer);
           } else if (rhinoReady && rhinoModule) {
             const doc = rhinoModule.File3dm.fromByteArray(u8);
@@ -2647,7 +2941,13 @@ function handleFileSelect(evt) {
           const buffer = e.target.result;
           if (fileName.endsWith('.vts')) {
             loadBinaryVTSBuffer(buffer);
-            await saveModelToStorage(file.name, buffer);
+            const u8 = new Uint8Array(buffer);
+            if (VTS_SECURITY_CORE.isLegacyVTS1(u8)) {
+              const upgraded = encodeModelToBinaryVTS();
+              if (upgraded) await saveModelToStorage(file.name, upgraded);
+            } else {
+              await saveModelToStorage(file.name, buffer);
+            }
           } else if (fileName.endsWith('.step') || fileName.endsWith('.stp') || fileName.endsWith('.iges') || fileName.endsWith('.igs')) {
             await loadStepOrIgesBuffer(buffer, file.name);
           } else {
