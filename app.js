@@ -606,13 +606,8 @@ function calibrateModelView() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ZERO LIBRARY)
+// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ORIGINAL COLORS)
 // ═══════════════════════════════════════════════════════════
-const CADMATIC_3DD_PALETTE = [
-  0x38bdf8, 0x38bdf8, 0x22c55e, 0xef4444, 0xf59e0b, 0xa855f7,
-  0x06b6d4, 0xec4899, 0x84cc16, 0x64748b, 0xf97316, 0x3b82f6
-];
-
 function load3ddBuffer(textData, fileName) {
   showLoader(`Parsing CADMATIC .3DD: ${fileName}...`);
   clearModelScene();
@@ -622,9 +617,18 @@ function load3ddBuffer(textData, fileName) {
       const lines = textData.split(/\r?\n/);
       const totalLines = lines.length;
 
+      // Capture any explicit RGB color table defined inside the .3dd file
+      const fileColorTable = {};
       let meta = {};
       let colorIdx = 1;
+      let explicitRgbHex = null;
       let positions = [];
+
+      function resolve3ddColor() {
+        if (explicitRgbHex !== null) return explicitRgbHex;
+        if (fileColorTable[colorIdx] !== undefined) return fileColorTable[colorIdx];
+        return resolveAciColor(colorIdx, 0x38bdf8);
+      }
 
       function flushCurrentObject() {
         if (positions.length >= 9) {
@@ -632,7 +636,7 @@ function load3ddBuffer(textData, fileName) {
           geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
           geom.computeVertexNormals();
 
-          const colHex = CADMATIC_3DD_PALETTE[colorIdx % CADMATIC_3DD_PALETTE.length] || 0x38bdf8;
+          const colHex = resolve3ddColor();
           const mat = new THREE.MeshStandardMaterial({
             color: colHex,
             roughness: 0.35,
@@ -660,6 +664,7 @@ function load3ddBuffer(textData, fileName) {
         }
         meta = {};
         colorIdx = 1;
+        explicitRgbHex = null;
         positions = [];
       }
 
@@ -684,6 +689,18 @@ function load3ddBuffer(textData, fileName) {
           }
         } else if (line === '#') {
           flushCurrentObject();
+        } else if (/^c\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i.test(line)) {
+          // Optional CADMATIC color table entry: c <idx> <r> <g> <b>
+          const cm = line.match(/^c\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
+          const idx = parseInt(cm[1], 10);
+          let r = parseFloat(cm[2]), g = parseFloat(cm[3]), b = parseFloat(cm[4]);
+          if (r > 1 || g > 1 || b > 1) { r /= 255; g /= 255; b /= 255; }
+          fileColorTable[idx] = new THREE.Color(r, g, b).getHex();
+        } else if (/^rgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i.test(line)) {
+          const rm = line.match(/^rgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
+          let r = parseFloat(rm[1]), g = parseFloat(rm[2]), b = parseFloat(rm[3]);
+          if (r > 1 || g > 1 || b > 1) { r /= 255; g /= 255; b /= 255; }
+          explicitRgbHex = new THREE.Color(r, g, b).getHex();
         } else if (/^fs\s+(\d+)\s+(\d+)/i.test(line)) {
           const match = line.match(/^fs\s+(\d+)\s+(\d+)/i);
           const vCount = parseInt(match[1], 10);
@@ -1768,6 +1785,24 @@ function handleInspectClick(hit) {
   document.getElementById('meta-part-perim').innerText = selectedObject.userData.cogDesc || (2 * (L + B)).toFixed(1) + ' mm';
 }
 
+function clearInspectSelection() {
+  selectedObject = null;
+  selectedLocalBox = null;
+  clearDimensionHelper();
+
+  meshList.forEach(m => {
+    if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
+  });
+
+  document.getElementById('meta-part-name').innerText = '---';
+  document.getElementById('meta-part-layer').innerText = '---';
+  document.getElementById('meta-part-weight').innerText = '---';
+  document.getElementById('meta-part-perim').innerText = '---';
+  document.getElementById('part-bx').innerText = '0.0';
+  document.getElementById('part-by').innerText = '0.0';
+  document.getElementById('part-bz').innerText = '0.0';
+}
+
 function isolateAndZoomToPart(targetMesh) {
   if (!targetMesh) return;
 
@@ -2274,9 +2309,13 @@ function setupEvents() {
         else if (currentMode === 'girth') registerGirthPoint(resolvedPoint, resolvedMesh);
         else if (currentMode === 'angle') registerAnglePoint(resolvedPoint);
       }
-    } else if (currentMode === 'inspect') {
+    } else if (currentMode === 'inspect' && isClickOrTap) {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
-      if (snap) handleInspectClick(snap);
+      if (snap) {
+        handleInspectClick(snap);
+      } else {
+        clearInspectSelection();
+      }
     }
 
     hideLoupe();
@@ -2397,7 +2436,7 @@ function handleFileSelect(evt) {
   if (!file) return;
 
   const fileName = file.name.toLowerCase();
-  const validExts = ['.3dm', '.vts', '.step', '.stp', '.iges', '.igs', '.dxf', '.3dxf', '.3dd', '.3dd.txt'];
+  const validExts = ['.3dm', '.vts', '.step', '.stp', '.iges', '.igs', '.dxf', '.3dxf', '.3dd'];
   if (!validExts.some(ext => fileName.endsWith(ext))) {
     alert('Unsupported file format. Please select a .3dd, .3dm, .step, .stp, .iges, .igs, .dxf, .3dxf, or .vts file.');
     evt.target.value = '';
@@ -2411,10 +2450,10 @@ function handleFileSelect(evt) {
   const reader = new FileReader();
   reader.onerror = () => { hideLoader(); alert('Failed to read file.'); };
 
-  if (fileName.endsWith('.dxf') || fileName.endsWith('.3dxf') || fileName.endsWith('.3dd') || fileName.endsWith('.3dd.txt')) {
+  if (fileName.endsWith('.dxf') || fileName.endsWith('.3dxf') || fileName.endsWith('.3dd')) {
     reader.onload = function(e) {
       try {
-        if (fileName.endsWith('.3dd') || fileName.endsWith('.3dd.txt')) {
+        if (fileName.endsWith('.3dd')) {
           load3ddBuffer(e.target.result, file.name);
         } else {
           loadDxfBuffer(e.target.result, file.name);
