@@ -606,7 +606,7 @@ function calibrateModelView() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ORIGINAL COLORS)
+// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (FINE-TUNED COLORS)
 // ═══════════════════════════════════════════════════════════
 function load3ddBuffer(textData, fileName) {
   showLoader(`Parsing CADMATIC .3DD: ${fileName}...`);
@@ -617,55 +617,66 @@ function load3ddBuffer(textData, fileName) {
       const lines = textData.split(/\r?\n/);
       const totalLines = lines.length;
 
-      // Capture any explicit RGB color table defined inside the .3dd file
       const fileColorTable = {};
       let meta = {};
       let colorIdx = 1;
       let explicitRgbHex = null;
-      let positions = [];
+      let colorGroups = {};
 
-      function resolve3ddColor() {
-        if (explicitRgbHex !== null) return explicitRgbHex;
-        if (fileColorTable[colorIdx] !== undefined) return fileColorTable[colorIdx];
-        return resolveAciColor(colorIdx, 0x38bdf8);
+      function resolve3ddColor(cIdx, rgbHex) {
+        if (rgbHex !== null && rgbHex !== undefined) return rgbHex;
+        if (fileColorTable[cIdx] !== undefined) return fileColorTable[cIdx];
+        if (cIdx > 0 && cIdx < ACI_COLORS.length) return ACI_COLORS[cIdx];
+        if (cIdx >= ACI_COLORS.length && cIdx <= 255) {
+          const hue = ((cIdx * 137.508) % 360) / 360;
+          return new THREE.Color().setHSL(hue, 0.72, 0.52).getHex();
+        }
+        if (cIdx > 255) return cIdx & 0xffffff;
+        return 0x38bdf8;
       }
 
       function flushCurrentObject() {
-        if (positions.length >= 9) {
-          const geom = new THREE.BufferGeometry();
-          geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-          geom.computeVertexNormals();
-
-          const colHex = resolve3ddColor();
-          const mat = new THREE.MeshStandardMaterial({
-            color: colHex,
-            roughness: 0.35,
-            metalness: 0.25,
-            side: THREE.DoubleSide
-          });
-
+        const keys = Object.keys(colorGroups);
+        if (keys.length > 0) {
           const partName = meta['NCH_PART'] || meta['nam'] || `Part_${meshList.length + 1}`;
           const panelName = meta['NCH_PANEL'] || meta['NCH_NCH_PANEL'] || 'Default';
           const rawWt = meta['NCH_NCH_NETTO-WEIGHT'] || '';
           const cogWeight = rawWt ? `${rawWt} KG` : '';
           const cogDesc = meta['NCH_NCH_DESCRIPTION'] || meta['NCH_NCH_DRAWINGNAME'] || meta['typ'] || '';
 
-          const mesh = new THREE.Mesh(geom, mat);
-          mesh.userData = {
-            name: partName,
-            layerName: panelName,
-            cogWeight: cogWeight,
-            cogDesc: cogDesc,
-            originalColor: colHex
-          };
+          keys.forEach((colKey) => {
+            const positions = colorGroups[colKey];
+            if (!positions || positions.length < 9) return;
 
-          modelRoot.add(mesh);
-          meshList.push(mesh);
+            const colHex = parseInt(colKey, 10);
+            const geom = new THREE.BufferGeometry();
+            geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geom.computeVertexNormals();
+
+            const mat = new THREE.MeshStandardMaterial({
+              color: colHex,
+              roughness: 0.35,
+              metalness: 0.25,
+              side: THREE.DoubleSide
+            });
+
+            const mesh = new THREE.Mesh(geom, mat);
+            mesh.userData = {
+              name: partName,
+              layerName: panelName,
+              cogWeight: cogWeight,
+              cogDesc: cogDesc,
+              originalColor: colHex
+            };
+
+            modelRoot.add(mesh);
+            meshList.push(mesh);
+          });
         }
         meta = {};
         colorIdx = 1;
         explicitRgbHex = null;
-        positions = [];
+        colorGroups = {};
       }
 
       for (let i = 0; i < totalLines; i++) {
@@ -673,7 +684,7 @@ function load3ddBuffer(textData, fileName) {
         if (!line) continue;
 
         if (line.startsWith('I ') || line.startsWith('I\t')) {
-          if (positions.length > 0) flushCurrentObject();
+          if (Object.keys(colorGroups).length > 0) flushCurrentObject();
           meta = {};
           const body = line.slice(2);
           const fields = body.split(';');
@@ -684,13 +695,17 @@ function load3ddBuffer(textData, fileName) {
             if (sp !== -1) {
               const k = field.slice(0, sp).trim();
               const v = field.slice(sp + 1).trim();
-              if (k && v) meta[k] = v;
+              if (k && v) {
+                meta[k] = v;
+                if ((k === 'col' || k === 'clr' || k === 'color') && /^\d+$/.test(v)) {
+                  colorIdx = parseInt(v, 10);
+                }
+              }
             }
           }
         } else if (line === '#') {
           flushCurrentObject();
         } else if (/^c\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i.test(line)) {
-          // Optional CADMATIC color table entry: c <idx> <r> <g> <b>
           const cm = line.match(/^c\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
           const idx = parseInt(cm[1], 10);
           let r = parseFloat(cm[2]), g = parseFloat(cm[3]), b = parseFloat(cm[4]);
@@ -705,6 +720,10 @@ function load3ddBuffer(textData, fileName) {
           const match = line.match(/^fs\s+(\d+)\s+(\d+)/i);
           const vCount = parseInt(match[1], 10);
           const fCount = parseInt(match[2], 10);
+
+          const activeColorHex = resolve3ddColor(colorIdx, explicitRgbHex);
+          if (!colorGroups[activeColorHex]) colorGroups[activeColorHex] = [];
+          const targetPositions = colorGroups[activeColorHex];
 
           const verts = [];
           while (verts.length < vCount && i + 1 < totalLines) {
@@ -737,7 +756,7 @@ function load3ddBuffer(textData, fileName) {
                 const v1 = verts[fIdx[k]];
                 const v2 = verts[fIdx[k + 1]];
                 if (v0 && v1 && v2) {
-                  positions.push(
+                  targetPositions.push(
                     v0[0], v0[1], v0[2],
                     v1[0], v1[1], v1[2],
                     v2[0], v2[1], v2[2]
@@ -749,6 +768,7 @@ function load3ddBuffer(textData, fileName) {
           }
         } else if (/^\d+$/.test(line)) {
           colorIdx = parseInt(line, 10);
+          explicitRgbHex = null;
         }
       }
 
