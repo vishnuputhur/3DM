@@ -606,7 +606,7 @@ function calibrateModelView() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (FINE-TUNED COLORS)
+// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ORIGINAL OR PANEL+FB/BP/STIFF)
 // ═══════════════════════════════════════════════════════════
 function load3ddBuffer(textData, fileName) {
   showLoader(`Parsing CADMATIC .3DD: ${fileName}...`);
@@ -618,6 +618,9 @@ function load3ddBuffer(textData, fileName) {
       const totalLines = lines.length;
 
       const fileColorTable = {};
+      const uniqueFileColors = new Set();
+      const rawObjects = [];
+
       let meta = {};
       let colorIdx = 1;
       let explicitRgbHex = null;
@@ -638,39 +641,29 @@ function load3ddBuffer(textData, fileName) {
       function flushCurrentObject() {
         const keys = Object.keys(colorGroups);
         if (keys.length > 0) {
-          const partName = meta['NCH_PART'] || meta['nam'] || `Part_${meshList.length + 1}`;
+          const partName = meta['NCH_PART'] || meta['nam'] || `Part_${rawObjects.length + 1}`;
           const panelName = meta['NCH_PANEL'] || meta['NCH_NCH_PANEL'] || 'Default';
           const rawWt = meta['NCH_NCH_NETTO-WEIGHT'] || '';
           const cogWeight = rawWt ? `${rawWt} KG` : '';
           const cogDesc = meta['NCH_NCH_DESCRIPTION'] || meta['NCH_NCH_DRAWINGNAME'] || meta['typ'] || '';
+          const partType = meta['typ'] || '';
 
           keys.forEach((colKey) => {
             const positions = colorGroups[colKey];
             if (!positions || positions.length < 9) return;
 
-            const colHex = parseInt(colKey, 10);
-            const geom = new THREE.BufferGeometry();
-            geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-            geom.computeVertexNormals();
+            const originalHex = parseInt(colKey, 10);
+            uniqueFileColors.add(originalHex);
 
-            const mat = new THREE.MeshStandardMaterial({
-              color: colHex,
-              roughness: 0.35,
-              metalness: 0.25,
-              side: THREE.DoubleSide
+            rawObjects.push({
+              positions,
+              originalHex,
+              partName,
+              panelName,
+              cogWeight,
+              cogDesc,
+              partType
             });
-
-            const mesh = new THREE.Mesh(geom, mat);
-            mesh.userData = {
-              name: partName,
-              layerName: panelName,
-              cogWeight: cogWeight,
-              cogDesc: cogDesc,
-              originalColor: colHex
-            };
-
-            modelRoot.add(mesh);
-            meshList.push(mesh);
           });
         }
         meta = {};
@@ -774,9 +767,73 @@ function load3ddBuffer(textData, fileName) {
 
       flushCurrentObject();
 
-      if (meshList.length === 0) {
+      if (rawObjects.length === 0) {
         throw new Error('No 3D Face Sets (fs) found in this .3dd file.');
       }
+
+      // If the .3dd file already has >1 distinct color, keep original colors
+      const useOriginalColors = uniqueFileColors.size > 1;
+
+      const COLOR_FB = 0xf97316;     // Orange (Flat Bar)
+      const COLOR_BP = 0xfacc15;     // Yellow (Bulb Plate / HP)
+      const COLOR_STIFF = 0xe879f9;  // Pink/Magenta (Stiffeners / Profiles)
+
+      const PANEL_PALETTE = [
+        0x38bdf8, 0x22c55e, 0x6366f1, 0x14b8a6, 0xef4444,
+        0x3b82f6, 0x84cc16, 0x8b5cf6, 0x06b6d4, 0xf43f5e,
+        0x10b981, 0x0ea5e9, 0xd946ef, 0x64748b, 0x2563eb,
+        0x059669, 0x7c3aed, 0x0891b2, 0xe11d48, 0x4f46e5
+      ];
+      const panelColorMap = {};
+      let panelColorCursor = 0;
+
+      function getAuto3ddColor(obj) {
+        const combined = `${obj.partType} ${obj.cogDesc} ${obj.partName}`.toLowerCase();
+
+        if (/\bfb\b|\bfb[\d_-]|flat\s*bar/.test(combined)) {
+          return COLOR_FB;
+        }
+        if (/\bbp\b|\bbp[\d_-]|\bhp\s*\d|bulb/.test(combined)) {
+          return COLOR_BP;
+        }
+        if (/\bstiff|stiffener|\bstf\b|profile|\bangle\b|\bt-bar\b|\bl-bar\b/.test(combined)) {
+          return COLOR_STIFF;
+        }
+
+        const pKey = obj.panelName || 'Default';
+        if (panelColorMap[pKey] === undefined) {
+          panelColorMap[pKey] = PANEL_PALETTE[panelColorCursor % PANEL_PALETTE.length];
+          panelColorCursor++;
+        }
+        return panelColorMap[pKey];
+      }
+
+      rawObjects.forEach((obj) => {
+        const colHex = useOriginalColors ? obj.originalHex : getAuto3ddColor(obj);
+
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.Float32BufferAttribute(obj.positions, 3));
+        geom.computeVertexNormals();
+
+        const mat = new THREE.MeshStandardMaterial({
+          color: colHex,
+          roughness: 0.35,
+          metalness: 0.25,
+          side: THREE.DoubleSide
+        });
+
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.userData = {
+          name: obj.partName,
+          layerName: obj.panelName,
+          cogWeight: obj.cogWeight,
+          cogDesc: obj.cogDesc,
+          originalColor: colHex
+        };
+
+        modelRoot.add(mesh);
+        meshList.push(mesh);
+      });
 
       calibrateModelView();
       applyCurrentProfileToMeshes();
