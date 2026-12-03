@@ -16,6 +16,43 @@
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./index.html",
+      "name": "CSL 3D CAD Model",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ],
+      "accept": {
+        "application/octet-stream": [
+          ".3dd",
+          ".3dm",
+          ".stp",
+          ".step",
+          ".igs",
+          ".iges",
+          ".dxf",
+          ".3dxf",
+          ".vts"
+        ],
+        "text/plain": [
+          ".3dd",
+          ".dxf",
+          ".3dxf"
+        ]
+      }
     }
   ]
 }
