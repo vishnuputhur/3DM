@@ -35,6 +35,10 @@ let coordMarker = null;
 
 let currentMode = 'view';
 let isFrozen = false, isXRay = false, isDarkMode = false;
+let navMode = 'orbit'; // 'orbit' | 'pivot' | 'look'
+let pivotIndicatorPin = null;
+let pivotIndicatorTimer = null;
+
 let snapCursorEl = null, activeSnappedPoint = null, selectedColorDotHex = null;
 let selectedObject = null, selectedLocalBox = null;
 const dimensionLinesGroup = new THREE.Group();
@@ -488,7 +492,7 @@ function initThree() {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0xf1f5f9);
 
-  camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 10, 500000);
+  camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 5, 500000);
   camera.up.set(0, 0, 1);
   camera.position.set(4000, -4000, 3000);
 
@@ -1324,11 +1328,98 @@ function convertRhinoMeshToThree(rMesh) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 5. CAMERA PRESETS & ISO ALIGNMENT
+// 5. CAMERA PRESETS & NAVIGATION MODES (ORBIT / PIVOT / LOOK)
 // ═══════════════════════════════════════════════════════════
+function showTemporaryPivotPin(worldPos) {
+  if (pivotIndicatorPin) {
+    pointMarkersGroup.remove(pivotIndicatorPin);
+    pivotIndicatorPin = null;
+  }
+  if (pivotIndicatorTimer) clearTimeout(pivotIndicatorTimer);
+
+  pivotIndicatorPin = createScreenSpacePin(worldPos, 0x10b981);
+  pivotIndicatorTimer = setTimeout(() => {
+    if (pivotIndicatorPin) {
+      pointMarkersGroup.remove(pivotIndicatorPin);
+      pivotIndicatorPin = null;
+    }
+  }, 1200);
+}
+
+function findCenterScreenHitPoint() {
+  const visibleMeshes = meshList.filter(m => m.visible);
+  if (visibleMeshes.length === 0) return null;
+
+  const raycaster = new THREE.Raycaster();
+  const sampleCoords = [
+    [0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12]
+  ];
+  for (let i = 0; i < sampleCoords.length; i++) {
+    raycaster.setFromCamera(new THREE.Vector2(sampleCoords[i][0], sampleCoords[i][1]), camera);
+    const hits = raycaster.intersectObjects(visibleMeshes, false);
+    if (hits.length > 0) return hits[0].point.clone();
+  }
+  return null;
+}
+
+function setNavigationMode(mode) {
+  navMode = mode;
+  const btnNav = document.getElementById('btn-freeze-orbit');
+
+  if (mode === 'orbit') {
+    controls.rotateSpeed = 0.65;
+    if (!modelBBox.isEmpty()) {
+      controls.target.copy(modelBBox.getCenter(new THREE.Vector3()));
+    }
+    if (btnNav) {
+      btnNav.innerText = 'ORBIT';
+      btnNav.classList.remove('active-freeze', 'active-xray');
+    }
+  } else if (mode === 'pivot') {
+    controls.rotateSpeed = 0.65;
+    const hitPt = findCenterScreenHitPoint();
+    if (hitPt) {
+      controls.target.copy(hitPt);
+      showTemporaryPivotPin(hitPt);
+    } else {
+      const fwd = new THREE.Vector3();
+      camera.getWorldDirection(fwd);
+      controls.target.copy(camera.position).addScaledVector(fwd, 1500);
+    }
+    if (btnNav) {
+      btnNav.innerText = 'PIVOT';
+      btnNav.classList.remove('active-freeze');
+      btnNav.classList.add('active-xray');
+    }
+  } else if (mode === 'look') {
+    const fwd = new THREE.Vector3();
+    camera.getWorldDirection(fwd);
+    controls.target.copy(camera.position).addScaledVector(fwd, 10);
+    controls.rotateSpeed = -0.35;
+    if (btnNav) {
+      btnNav.innerText = 'LOOK';
+      btnNav.classList.remove('active-xray');
+      btnNav.classList.add('active-freeze');
+    }
+  }
+
+  controls.update();
+  updateControlsLockState();
+}
+
 function setCameraView(preset) {
   const bbox = new THREE.Box3().setFromObject(modelRoot);
   if (bbox.isEmpty()) return;
+
+  if (navMode !== 'orbit') {
+    navMode = 'orbit';
+    controls.rotateSpeed = 0.65;
+    const btnNav = document.getElementById('btn-freeze-orbit');
+    if (btnNav) {
+      btnNav.innerText = 'ORBIT';
+      btnNav.classList.remove('active-freeze', 'active-xray');
+    }
+  }
 
   const center = bbox.getCenter(new THREE.Vector3());
   const size = bbox.getSize(new THREE.Vector3());
@@ -2255,13 +2346,13 @@ function setupEvents() {
     }
   });
 
-  const btnFreeze = document.getElementById('btn-freeze-orbit');
-  if (btnFreeze) {
-    btnFreeze.addEventListener('click', () => {
-      isFrozen = !isFrozen;
-      btnFreeze.classList.toggle('active-freeze', isFrozen);
-      btnFreeze.innerText = isFrozen ? 'LOCKED' : 'LOCK';
-      updateControlsLockState();
+  // Side Switch: Cycle ORBIT -> PIVOT -> LOOK
+  const btnNavSwitch = document.getElementById('btn-freeze-orbit');
+  if (btnNavSwitch) {
+    btnNavSwitch.innerText = 'ORBIT';
+    btnNavSwitch.addEventListener('click', () => {
+      const nextMode = navMode === 'orbit' ? 'pivot' : (navMode === 'pivot' ? 'look' : 'orbit');
+      setNavigationMode(nextMode);
     });
   }
 
@@ -2392,6 +2483,13 @@ function setupEvents() {
         handleInspectClick(snap);
       } else {
         clearInspectSelection();
+      }
+    } else if (currentMode === 'view' && navMode === 'pivot' && isClickOrTap) {
+      const snap = findMagneticSnapPoint(e.clientX, e.clientY);
+      if (snap && snap.point) {
+        controls.target.copy(snap.point);
+        controls.update();
+        showTemporaryPivotPin(snap.point);
       }
     }
 
