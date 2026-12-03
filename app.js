@@ -606,6 +606,161 @@ function calibrateModelView() {
 }
 
 // ═══════════════════════════════════════════════════════════
+// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ZERO LIBRARY)
+// ═══════════════════════════════════════════════════════════
+const CADMATIC_3DD_PALETTE = [
+  0x38bdf8, 0x38bdf8, 0x22c55e, 0xef4444, 0xf59e0b, 0xa855f7,
+  0x06b6d4, 0xec4899, 0x84cc16, 0x64748b, 0xf97316, 0x3b82f6
+];
+
+function load3ddBuffer(textData, fileName) {
+  showLoader(`Parsing CADMATIC .3DD: ${fileName}...`);
+  clearModelScene();
+
+  setTimeout(() => {
+    try {
+      const lines = textData.split(/\r?\n/);
+      const totalLines = lines.length;
+
+      let meta = {};
+      let colorIdx = 1;
+      let positions = [];
+
+      function flushCurrentObject() {
+        if (positions.length >= 9) {
+          const geom = new THREE.BufferGeometry();
+          geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+          geom.computeVertexNormals();
+
+          const colHex = CADMATIC_3DD_PALETTE[colorIdx % CADMATIC_3DD_PALETTE.length] || 0x38bdf8;
+          const mat = new THREE.MeshStandardMaterial({
+            color: colHex,
+            roughness: 0.35,
+            metalness: 0.25,
+            side: THREE.DoubleSide
+          });
+
+          const partName = meta['NCH_PART'] || meta['nam'] || `Part_${meshList.length + 1}`;
+          const panelName = meta['NCH_PANEL'] || meta['NCH_NCH_PANEL'] || 'Default';
+          const rawWt = meta['NCH_NCH_NETTO-WEIGHT'] || '';
+          const cogWeight = rawWt ? `${rawWt} KG` : '';
+          const cogDesc = meta['NCH_NCH_DESCRIPTION'] || meta['NCH_NCH_DRAWINGNAME'] || meta['typ'] || '';
+
+          const mesh = new THREE.Mesh(geom, mat);
+          mesh.userData = {
+            name: partName,
+            layerName: panelName,
+            cogWeight: cogWeight,
+            cogDesc: cogDesc,
+            originalColor: colHex
+          };
+
+          modelRoot.add(mesh);
+          meshList.push(mesh);
+        }
+        meta = {};
+        colorIdx = 1;
+        positions = [];
+      }
+
+      for (let i = 0; i < totalLines; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+
+        if (line.startsWith('I ') || line.startsWith('I\t')) {
+          if (positions.length > 0) flushCurrentObject();
+          meta = {};
+          const body = line.slice(2);
+          const fields = body.split(';');
+          for (let f = 0; f < fields.length; f++) {
+            const field = fields[f].trim();
+            if (!field) continue;
+            const sp = field.indexOf(' ');
+            if (sp !== -1) {
+              const k = field.slice(0, sp).trim();
+              const v = field.slice(sp + 1).trim();
+              if (k && v) meta[k] = v;
+            }
+          }
+        } else if (line === '#') {
+          flushCurrentObject();
+        } else if (/^fs\s+(\d+)\s+(\d+)/i.test(line)) {
+          const match = line.match(/^fs\s+(\d+)\s+(\d+)/i);
+          const vCount = parseInt(match[1], 10);
+          const fCount = parseInt(match[2], 10);
+
+          const verts = [];
+          while (verts.length < vCount && i + 1 < totalLines) {
+            i++;
+            const vLine = lines[i].trim();
+            if (!vLine) continue;
+            const parts = vLine.split(/\s+/);
+            if (parts.length >= 3) {
+              verts.push([parseFloat(parts[0]), parseFloat(parts[1]), parseFloat(parts[2])]);
+            }
+          }
+
+          let facesRead = 0;
+          while (facesRead < fCount && i + 1 < totalLines) {
+            i++;
+            const fLine = lines[i].trim();
+            if (!fLine) continue;
+            const tokens = fLine.split(/\s+/);
+            const nVerts = parseInt(tokens[0], 10);
+
+            if (!isNaN(nVerts) && nVerts >= 3) {
+              const fIdx = [];
+              for (let t = 1; t < tokens.length && fIdx.length < nVerts; t++) {
+                if (/^\d+$/.test(tokens[t])) {
+                  fIdx.push(parseInt(tokens[t], 10));
+                }
+              }
+              for (let k = 1; k < fIdx.length - 1; k++) {
+                const v0 = verts[fIdx[0]];
+                const v1 = verts[fIdx[k]];
+                const v2 = verts[fIdx[k + 1]];
+                if (v0 && v1 && v2) {
+                  positions.push(
+                    v0[0], v0[1], v0[2],
+                    v1[0], v1[1], v1[2],
+                    v2[0], v2[1], v2[2]
+                  );
+                }
+              }
+            }
+            facesRead++;
+          }
+        } else if (/^\d+$/.test(line)) {
+          colorIdx = parseInt(line, 10);
+        }
+      }
+
+      flushCurrentObject();
+
+      if (meshList.length === 0) {
+        throw new Error('No 3D Face Sets (fs) found in this .3dd file.');
+      }
+
+      calibrateModelView();
+      applyCurrentProfileToMeshes();
+      populateColorPalette();
+
+      setTimeout(async () => {
+        try {
+          const buf = encodeModelToBinaryVTS();
+          if (buf) await saveModelToStorage(fileName, buf);
+        } catch (e) {}
+      }, 250);
+
+    } catch (err) {
+      alert('CADMATIC .3DD Read Error:\n' + err.message);
+    } finally {
+      hideLoader();
+    }
+  }, 40);
+}
+
+// ═══════════════════════════════════════════════════════════
 // 3D DXF ADVANCED SMART-GROUPING & COMPLETE COLOR ENGINE
 // ═══════════════════════════════════════════════════════════
 function loadDxfBuffer(textData, fileName) {
@@ -2242,9 +2397,9 @@ function handleFileSelect(evt) {
   if (!file) return;
 
   const fileName = file.name.toLowerCase();
-  const validExts = ['.3dm', '.vts', '.step', '.stp', '.iges', '.igs', '.dxf', '.3dxf'];
+  const validExts = ['.3dm', '.vts', '.step', '.stp', '.iges', '.igs', '.dxf', '.3dxf', '.3dd', '.3dd.txt'];
   if (!validExts.some(ext => fileName.endsWith(ext))) {
-    alert('Unsupported file format. Please select a .3dm, .step, .stp, .iges, .igs, .dxf, .3dxf, or .vts file.');
+    alert('Unsupported file format. Please select a .3dd, .3dm, .step, .stp, .iges, .igs, .dxf, .3dxf, or .vts file.');
     evt.target.value = '';
     return;
   }
@@ -2256,12 +2411,16 @@ function handleFileSelect(evt) {
   const reader = new FileReader();
   reader.onerror = () => { hideLoader(); alert('Failed to read file.'); };
 
-  if (fileName.endsWith('.dxf') || fileName.endsWith('.3dxf')) {
+  if (fileName.endsWith('.dxf') || fileName.endsWith('.3dxf') || fileName.endsWith('.3dd') || fileName.endsWith('.3dd.txt')) {
     reader.onload = function(e) {
       try {
-        loadDxfBuffer(e.target.result, file.name);
+        if (fileName.endsWith('.3dd') || fileName.endsWith('.3dd.txt')) {
+          load3ddBuffer(e.target.result, file.name);
+        } else {
+          loadDxfBuffer(e.target.result, file.name);
+        }
       } catch (err) {
-        alert('Error parsing DXF:\n' + err.message);
+        alert('Error parsing CAD file:\n' + err.message);
       } finally {
         evt.target.value = '';
       }
