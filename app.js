@@ -3010,3 +3010,61 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (scene) scene.background = new THREE.Color(0x0a0f1d);
   }
 });
+
+// ═══════════════════════════════════════════════════════════
+// 16. PWA FILE HANDLER (AUTO-LOAD ON DOUBLE-CLICK / TAP)
+// ═══════════════════════════════════════════════════════════
+if ('launchQueue' in window && typeof LaunchParams !== 'undefined' && 'files' in LaunchParams.prototype) {
+  window.launchQueue.setConsumer(async (launchParams) => {
+    if (!launchParams.files || launchParams.files.length === 0) return;
+
+    try {
+      const file = await launchParams.files[0].getFile();
+      if (!file) return;
+
+      // Wait until 3D viewport is initialized on cold start
+      let uiTries = 0;
+      while ((!scene || !renderer) && uiTries < 50) {
+        await new Promise(r => setTimeout(r, 100));
+        uiTries++;
+      }
+
+      const lowerName = file.name.toLowerCase();
+
+      // Wait for WASM engines if opening 3DM / STEP / IGES on cold start
+      if (lowerName.endsWith('.3dm')) {
+        showLoader('Initializing 3DM Engine...');
+        let tries = 0;
+        while (!rhinoReady && tries < 40) {
+          await new Promise(r => setTimeout(r, 150));
+          tries++;
+        }
+      } else if (
+        lowerName.endsWith('.step') || lowerName.endsWith('.stp') ||
+        lowerName.endsWith('.iges') || lowerName.endsWith('.igs')
+      ) {
+        showLoader('Initializing CAD Engine...');
+        let tries = 0;
+        while (!occtReady && tries < 40) {
+          await new Promise(r => setTimeout(r, 150));
+          tries++;
+        }
+      }
+
+      const recentModal = document.getElementById('recent-modal');
+      if (recentModal) recentModal.style.display = 'none';
+
+      handleFileSelect({ target: { files: [file], value: '' } });
+
+      // Ensure Recent modal stays closed if IndexedDB finishes loading slightly later
+      setTimeout(() => {
+        const rm = document.getElementById('recent-modal');
+        if (rm) rm.style.display = 'none';
+      }, 400);
+    } catch (err) {
+      hideLoader();
+      alert('File Open Error:\n' + err.message);
+    }
+  });
+}
+
