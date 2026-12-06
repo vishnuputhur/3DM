@@ -36,6 +36,7 @@ let coordMarker = null;
 
 let currentMode = 'view';
 let isFrozen = false, isXRay = false, isDarkMode = false;
+let isAutoColorEnabled = false;
 let navMode = 'orbit'; // 'orbit' | 'pivot' | 'look'
 let pivotIndicatorPin = null;
 let pivotIndicatorTimer = null;
@@ -548,7 +549,10 @@ function loadBinaryVTSBuffer(buffer) {
         color: p.color,
         roughness: 0.35,
         metalness: 0.25,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1
       });
       obj3d = new THREE.Mesh(geom, mat);
     }
@@ -558,7 +562,8 @@ function loadBinaryVTSBuffer(buffer) {
       layerName: p.layer,
       cogWeight: p.cogWeight,
       cogDesc: p.cogDesc,
-      originalColor: p.color
+      originalColor: p.color,
+      trueOriginalColor: p.color
     };
 
     modelRoot.add(obj3d);
@@ -734,6 +739,10 @@ function handleCogExcelUpload(evt) {
         matchedCount++;
       });
 
+      if (isAutoColorEnabled) {
+        applyAutoColorState(true);
+      }
+
       if (currentLoadedFileName) {
         const buf = encodeModelToBinaryVTS();
         if (buf) await saveModelToStorage(currentLoadedFileName, buf);
@@ -851,9 +860,35 @@ async function initOCCT() {
   }
 }
 
+function updateZoomAdaptiveEdges() {
+  if (!sharedEdgeMaterial || edgeLinesList.length === 0) return;
+
+  if (activeProfile !== 'PRO' || modelBBox.isEmpty()) {
+    if (sharedEdgeMaterial.visible) sharedEdgeMaterial.visible = false;
+    return;
+  }
+
+  const size = modelBBox.getSize(new THREE.Vector3());
+  const modelDiag = size.length();
+  if (modelDiag <= 0) return;
+
+  const camDist = camera.position.distanceTo(controls.target);
+  const ratio = camDist / modelDiag;
+
+  // Hide dense edges when zoomed out (ratio > 0.55), smoothly show on close-up zoom
+  if (ratio > 0.55) {
+    if (sharedEdgeMaterial.visible) sharedEdgeMaterial.visible = false;
+  } else {
+    if (!sharedEdgeMaterial.visible) sharedEdgeMaterial.visible = true;
+    const t = Math.min(1, (0.55 - ratio) / 0.30);
+    sharedEdgeMaterial.opacity = +(0.08 + t * 0.22).toFixed(3);
+  }
+}
+
 function animate() {
   requestAnimationFrame(animate);
   if (controls) controls.update();
+  updateZoomAdaptiveEdges();
   if (renderer && scene && camera) renderer.render(scene, camera);
 }
 
@@ -865,7 +900,7 @@ function onWindowResize() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 4. MODEL LIFECYCLE & CRISP PART EDGE OUTLINES
+// 4. MODEL LIFECYCLE & ZOOM-ADAPTIVE EDGE OUTLINES
 // ═══════════════════════════════════════════════════════════
 function clearModelScene() {
   edgeLinesList.forEach(line => {
@@ -880,6 +915,8 @@ function clearModelScene() {
     modelRoot.remove(child);
   }
   meshList = [];
+  isAutoColorEnabled = false;
+  updateAutoColorButtonUI();
   clearMeasurements();
   clearGirthMeasurement();
   clearCoordinatePoint();
@@ -903,10 +940,11 @@ function buildPartEdgeLines() {
     sharedEdgeMaterial = new THREE.LineBasicMaterial({
       color: 0x0f172a,
       transparent: true,
-      opacity: 0.35
+      opacity: 0.26
     });
   }
   sharedEdgeMaterial.clippingPlanes = [];
+  sharedEdgeMaterial.visible = false;
   sharedEdgeMaterial.needsUpdate = true;
 
   meshList.forEach(m => {
@@ -914,9 +952,9 @@ function buildPartEdgeLines() {
     const pos = m.geometry.attributes.position;
     if (!pos || pos.count > 120000) return;
 
-    const edgesGeom = new THREE.EdgesGeometry(m.geometry, 28);
+    // 48-degree threshold ignores curved hull plate sub-facets while keeping sharp structural edges
+    const edgesGeom = new THREE.EdgesGeometry(m.geometry, 48);
     const line = new THREE.LineSegments(edgesGeom, sharedEdgeMaterial);
-    line.visible = (activeProfile === 'PRO');
     m.add(line);
     edgeLinesList.push(line);
   });
@@ -933,7 +971,132 @@ function calibrateModelView() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ORIGINAL OR PANEL+FB/BP/STIFF)
+// UNIVERSAL AUTO-COLOR ENGINE (FB, BP, STIFFENERS, DECKS, BULKHEADS, FRAMES)
+// ═══════════════════════════════════════════════════════════
+function applyAutoColorState(enable) {
+  isAutoColorEnabled = Boolean(enable);
+
+  const COLOR_FB = 0xf97316;     // Orange (Flat Bar)
+  const COLOR_BP = 0xfacc15;     // Yellow (Bulb Plate / HP)
+  const COLOR_STIFF = 0xe879f9;  // Pink/Magenta (Stiffeners / Brackets / Profiles)
+
+  const SECTION_PALETTE = [
+    0x38bdf8, 0x22c55e, 0x6366f1, 0x14b8a6, 0xef4444,
+    0x3b82f6, 0x84cc16, 0x8b5cf6, 0x06b6d4, 0xf43f5e,
+    0x10b981, 0x0ea5e9, 0xd946ef, 0x2563eb, 0x059669,
+    0x7c3aed, 0x0891b2, 0xe11d48, 0x4f46e5, 0x0d9488
+  ];
+
+  const sectionColorMap = {};
+  let sectionCursor = 0;
+
+  function getSectionColor(key) {
+    if (sectionColorMap[key] === undefined) {
+      sectionColorMap[key] = SECTION_PALETTE[sectionCursor % SECTION_PALETTE.length];
+      sectionCursor++;
+    }
+    return sectionColorMap[key];
+  }
+
+  const genericLayers = new Set([
+    '', 'default', 'layer 0', '0', 'step_body', 'iges_surface'
+  ]);
+
+  const tempBox = new THREE.Box3();
+  const tempSize = new THREE.Vector3();
+  const tempCenter = new THREE.Vector3();
+
+  meshList.forEach((m) => {
+    if (!m.material || !m.material.color) return;
+
+    if (m.userData.trueOriginalColor === undefined) {
+      m.userData.trueOriginalColor = m.userData.originalColor ?? m.material.color.getHex();
+    }
+
+    if (!isAutoColorEnabled) {
+      m.material.color.setHex(m.userData.trueOriginalColor);
+      m.material.needsUpdate = true;
+      return;
+    }
+
+    const pType = m.userData.partType || '';
+    const desc = m.userData.cogDesc || '';
+    const name = m.userData.name || '';
+    const layer = m.userData.layerName || '';
+    const combined = `${pType} ${desc} ${name} ${layer}`.toLowerCase();
+
+    let targetHex = null;
+
+    // 1. Structural Member Keyword Classification (FB, BP, Stiffeners/Brackets)
+    if (/\bfb\b|\bfb[\d_-]|flat\s*bar/.test(combined)) {
+      targetHex = COLOR_FB;
+    } else if (/\bbp\b|\bbp[\d_-]|\bhp\s*\d|bulb/.test(combined)) {
+      targetHex = COLOR_BP;
+    } else if (/\bstiff|stiffener|\bstf\b|bracket|\bbkt\b|profile|\bangle\b|\bt-bar\b|\bl-bar\b/.test(combined)) {
+      targetHex = COLOR_STIFF;
+    } else {
+      // 2. Panel / Section Metadata Classification (Frames, Bulkheads, Decks, Layers)
+      const cleanLayer = layer.trim();
+      if (!genericLayers.has(cleanLayer.toLowerCase())) {
+        targetHex = getSectionColor(`PANEL_${cleanLayer}`);
+      } else {
+        // 3. Smart Geometric Section Fallback (for .3dm / .stp without layer/COG metadata)
+        tempBox.setFromObject(m);
+        if (!tempBox.isEmpty()) {
+          tempBox.getSize(tempSize);
+          tempBox.getCenter(tempCenter);
+
+          const dims = [
+            { axis: 'x', val: tempSize.x },
+            { axis: 'y', val: tempSize.y },
+            { axis: 'z', val: tempSize.z }
+          ].sort((a, b) => b.val - a.val);
+
+          const dMax = dims[0].val;
+          const dMid = dims[1].val;
+          const dMin = dims[2].val;
+
+          // Slender bars -> Stiffener/Profile color
+          if (dMax / Math.max(dMid, 1) > 4.5 && dMid < 350) {
+            targetHex = COLOR_STIFF;
+          } else if (dims[2].axis === 'z') {
+            // Horizontal Decks grouped by Z-elevation
+            targetHex = getSectionColor(`DECK_Z_${Math.round(tempCenter.z / 450)}`);
+          } else if (dims[2].axis === 'x') {
+            // Transverse Frames / Bulkheads grouped by X-station
+            targetHex = getSectionColor(`FRAME_BHD_X_${Math.round(tempCenter.x / 550)}`);
+          } else {
+            // Longitudinal Girders / Side Shell grouped by Y-offset
+            targetHex = getSectionColor(`GIRDER_SHELL_Y_${Math.round(tempCenter.y / 550)}`);
+          }
+        } else {
+          targetHex = getSectionColor('MISC_SECTION');
+        }
+      }
+    }
+
+    m.material.color.setHex(targetHex);
+    m.material.needsUpdate = true;
+  });
+
+  updateAutoColorButtonUI();
+  populateColorPalette();
+}
+
+function updateAutoColorButtonUI() {
+  const btn = document.getElementById('btn-auto-color-toggle');
+  if (!btn) return;
+  if (isAutoColorEnabled) {
+    btn.classList.add('is-on');
+    btn.innerHTML = `<span class="ac-dot"></span><span>Auto Color: ON</span>`;
+  } else {
+    btn.classList.remove('is-on');
+    btn.innerHTML = `<span class="ac-dot"></span><span>Auto Color: OFF</span>`;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ORIGINAL OR AUTO-COLOR)
 // ═══════════════════════════════════════════════════════════
 function load3ddBuffer(textData, fileName) {
   showLoader(`Parsing CADMATIC .3DD: ${fileName}...`);
@@ -1100,52 +1263,19 @@ function load3ddBuffer(textData, fileName) {
 
       const useOriginalColors = uniqueFileColors.size > 1;
 
-      const COLOR_FB = 0xf97316;     // Orange (Flat Bar)
-      const COLOR_BP = 0xfacc15;     // Yellow (Bulb Plate / HP)
-      const COLOR_STIFF = 0xe879f9;  // Pink/Magenta (Stiffeners / Profiles)
-
-      const PANEL_PALETTE = [
-        0x38bdf8, 0x22c55e, 0x6366f1, 0x14b8a6, 0xef4444,
-        0x3b82f6, 0x84cc16, 0x8b5cf6, 0x06b6d4, 0xf43f5e,
-        0x10b981, 0x0ea5e9, 0xd946ef, 0x64748b, 0x2563eb,
-        0x059669, 0x7c3aed, 0x0891b2, 0xe11d48, 0x4f46e5
-      ];
-      const panelColorMap = {};
-      let panelColorCursor = 0;
-
-      function getAuto3ddColor(obj) {
-        const combined = `${obj.partType} ${obj.cogDesc} ${obj.partName}`.toLowerCase();
-
-        if (/\bfb\b|\bfb[\d_-]|flat\s*bar/.test(combined)) {
-          return COLOR_FB;
-        }
-        if (/\bbp\b|\bbp[\d_-]|\bhp\s*\d|bulb/.test(combined)) {
-          return COLOR_BP;
-        }
-        if (/\bstiff|stiffener|\bstf\b|profile|\bangle\b|\bt-bar\b|\bl-bar\b/.test(combined)) {
-          return COLOR_STIFF;
-        }
-
-        const pKey = obj.panelName || 'Default';
-        if (panelColorMap[pKey] === undefined) {
-          panelColorMap[pKey] = PANEL_PALETTE[panelColorCursor % PANEL_PALETTE.length];
-          panelColorCursor++;
-        }
-        return panelColorMap[pKey];
-      }
-
       rawObjects.forEach((obj) => {
-        const colHex = useOriginalColors ? obj.originalHex : getAuto3ddColor(obj);
-
         const geom = new THREE.BufferGeometry();
         geom.setAttribute('position', new THREE.Float32BufferAttribute(obj.positions, 3));
         geom.computeVertexNormals();
 
         const mat = new THREE.MeshStandardMaterial({
-          color: colHex,
+          color: obj.originalHex,
           roughness: 0.35,
           metalness: 0.25,
-          side: THREE.DoubleSide
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1
         });
 
         const mesh = new THREE.Mesh(geom, mat);
@@ -1154,7 +1284,9 @@ function load3ddBuffer(textData, fileName) {
           layerName: obj.panelName,
           cogWeight: obj.cogWeight,
           cogDesc: obj.cogDesc,
-          originalColor: colHex
+          partType: obj.partType,
+          originalColor: obj.originalHex,
+          trueOriginalColor: obj.originalHex
         };
 
         modelRoot.add(mesh);
@@ -1163,7 +1295,9 @@ function load3ddBuffer(textData, fileName) {
 
       calibrateModelView();
       applyCurrentProfileToMeshes();
-      populateColorPalette();
+
+      // Auto-enable section colors if the .3dd only had a single monochrome color
+      applyAutoColorState(!useOriginalColors);
 
       setTimeout(async () => {
         try {
@@ -1340,14 +1474,18 @@ function loadDxfBuffer(textData, fileName) {
             color: item.color,
             roughness: 0.35,
             metalness: 0.25,
-            side: THREE.DoubleSide
+            side: THREE.DoubleSide,
+            polygonOffset: true,
+            polygonOffsetFactor: 1,
+            polygonOffsetUnits: 1
           });
 
           const mesh = new THREE.Mesh(geom, mat);
           mesh.userData = {
             name: item.name,
             layerName: item.layer,
-            originalColor: item.color
+            originalColor: item.color,
+            trueOriginalColor: item.color
           };
 
           modelRoot.add(mesh);
@@ -1365,7 +1503,8 @@ function loadDxfBuffer(textData, fileName) {
           lineSegments.userData = {
             name: `${item.name}_Frame`,
             layerName: item.layer,
-            originalColor: item.color
+            originalColor: item.color,
+            trueOriginalColor: item.color
           };
 
           modelRoot.add(lineSegments);
@@ -1450,14 +1589,19 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
         color: col,
         roughness: 0.35,
         metalness: 0.25,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1
       });
 
+      const hexVal = col.getHex();
       const mesh = new THREE.Mesh(geom, mat);
       mesh.userData = {
         name: m.name || `CAD_Part_${idx + 1}`,
         layerName: isStep ? 'STEP_Body' : 'IGES_Surface',
-        originalColor: col.getHex()
+        originalColor: hexVal,
+        trueOriginalColor: hexVal
       };
 
       modelRoot.add(mesh);
@@ -1580,17 +1724,22 @@ function loadRhinoDoc(doc, originalFileName) {
             color: resolvedColor, 
             roughness: 0.35, 
             metalness: 0.25, 
-            side: THREE.DoubleSide
+            side: THREE.DoubleSide,
+            polygonOffset: true,
+            polygonOffsetFactor: 1,
+            polygonOffsetUnits: 1
           });
           const threeMesh = new THREE.Mesh(threeGeom, material);
 
+          const hexVal = resolvedColor.getHex();
           const rawPartName = attr ? (attr.name || `Unit_Part_${i + 1}`) : `Unit_Part_${i + 1}`;
           threeMesh.userData = {
             name: rawPartName,
             layerName: (attr && attr.layerIndex !== undefined)
               ? (layerNameMap[attr.layerIndex] || `Layer ${attr.layerIndex}`)
               : 'Default',
-            originalColor: resolvedColor.getHex()
+            originalColor: hexVal,
+            trueOriginalColor: hexVal
           };
 
           modelRoot.add(threeMesh);
@@ -1937,7 +2086,7 @@ function hideLoupe() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 7. COLOR PALETTE CONTROLLER WITH AUTO-SAVE TO .VTS
+// 7. COLOR PALETTE CONTROLLER + AUTO-COLOR TOGGLE BUTTON
 // ═══════════════════════════════════════════════════════════
 function populateColorPalette() {
   const dotsContainer = document.getElementById('model-color-dots');
@@ -1966,8 +2115,73 @@ function populateColorPalette() {
 function setupColorPaletteEvents() {
   const drawer = document.getElementById('color-palette-drawer');
   const toggleBtn = document.getElementById('btn-toggle-palette');
-  if (toggleBtn) {
+  if (toggleBtn && drawer) {
     toggleBtn.addEventListener('click', () => drawer.classList.toggle('expanded'));
+  }
+
+  // Inject Auto-Color ON/OFF button right below the color dots inside #color-palette-drawer
+  if (drawer && !document.getElementById('btn-auto-color-toggle')) {
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `
+      #color-palette-drawer:not(.expanded) #btn-auto-color-toggle { display: none !important; }
+      #color-palette-drawer.expanded #btn-auto-color-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        margin-top: 6px;
+        padding: 6px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(15, 23, 42, 0.88);
+        color: #cbd5e1;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.2s ease;
+      }
+      #color-palette-drawer.expanded #btn-auto-color-toggle .ac-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #64748b;
+        display: inline-block;
+      }
+      #color-palette-drawer.expanded #btn-auto-color-toggle.is-on {
+        background: linear-gradient(135deg, #0284c7, #0ea5e9);
+        color: #ffffff;
+        border-color: #38bdf8;
+        box-shadow: 0 2px 8px rgba(2, 132, 199, 0.45);
+      }
+      #color-palette-drawer.expanded #btn-auto-color-toggle.is-on .ac-dot {
+        background: #4ade80;
+        box-shadow: 0 0 6px #4ade80;
+      }
+    `;
+    document.head.appendChild(styleEl);
+
+    const autoBtn = document.createElement('button');
+    autoBtn.id = 'btn-auto-color-toggle';
+    autoBtn.type = 'button';
+    autoBtn.title = 'Toggle Section Auto-Color / Original Color';
+    autoBtn.innerHTML = `<span class="ac-dot"></span><span>Auto Color: OFF</span>`;
+
+    autoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const swatchPicker = document.getElementById('swatch-picker');
+      if (swatchPicker) swatchPicker.style.display = 'none';
+      applyAutoColorState(!isAutoColorEnabled);
+    });
+
+    const dotsContainer = document.getElementById('model-color-dots');
+    if (dotsContainer && dotsContainer.parentNode === drawer) {
+      dotsContainer.insertAdjacentElement('afterend', autoBtn);
+    } else {
+      drawer.appendChild(autoBtn);
+    }
   }
 
   document.querySelectorAll('.swatch-btn').forEach(btn => {
@@ -1979,6 +2193,9 @@ function setupColorPaletteEvents() {
         if (m.material && m.material.color && m.material.color.getHex() === selectedColorDotHex) {
           m.material.color.setHex(targetHex);
           m.material.needsUpdate = true;
+          if (!isAutoColorEnabled) {
+            m.userData.trueOriginalColor = targetHex;
+          }
         }
       });
 
