@@ -174,7 +174,7 @@
       bottom: 100%;
       left: 0;
       right: 0;
-      max-height: 165px;
+      max-height: 205px;
       overflow-y: auto;
       background: #ffffff;
       border: 1px solid #0284c7;
@@ -214,6 +214,44 @@
     .search-res-sub {
       font-size: 9.5px;
       color: #64748b;
+    }
+
+    /* Single-Line Compact L x B x T Row in Inspect Panel */
+    .lbt-compact-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #f8fafc;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      margin-bottom: 8px;
+    }
+    body.dark-mode .lbt-compact-row {
+      background: #0f172a;
+      border-color: #334155;
+    }
+    .lbt-compact-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+    }
+    body.dark-mode .lbt-compact-label {
+      color: #94a3b8;
+    }
+    .lbt-axis-link {
+      cursor: pointer;
+      text-decoration: underline;
+      font-weight: 800;
+    }
+    #part-lbt-val {
+      font-size: 12px;
+      font-weight: 800;
+      color: #0284c7;
+      font-family: monospace;
+    }
+    body.dark-mode #part-lbt-val {
+      color: #38bdf8;
     }
 
     /* ═══════════════════════════════════════════════════════════
@@ -306,7 +344,7 @@
       <div class="title-box">
         <div class="app-title-row">
           <span class="app-name">CSL 3D Model Viewer</span>
-          <span id="app-pro-tag" class="pro-badge">PRO</span>
+          <span id="app-pro-tag" class="pro-badge">PRO 4.0.1</span>
         </div>
         <span class="csl-subtext">Cochin Shipyard Limited</span>
         <div id="active-file-display" class="file-name">no file loaded</div>
@@ -385,7 +423,7 @@
 
   <!-- ORTHOGRAPHIC & ISO VIEW BUTTONS -->
   <div class="views-bar">
-    <button id="btn-freeze-orbit" class="view-btn btn-freeze" title="Freeze 3D Movement">LOCK</button>
+    <button id="btn-freeze-orbit" class="view-btn btn-freeze" title="Switch Orbit / Pivot / Look">ORBIT</button>
     <button id="btn-toggle-xray" class="view-btn btn-xray" title="Transparent internal steel parts">X-RAY</button>
     <button id="btn-view-z" class="view-btn" title="Plan View (XY Plane)">Z</button>
     <button id="btn-view-y" class="view-btn" title="Side Elevation (XZ Plane)">Y</button>
@@ -438,7 +476,7 @@
     <div class="panel-head">
       <div style="display:flex; align-items:center; gap:6px;">
         <span style="width:7px; height:7px; border-radius:50%; background:#d97706; display:inline-block;"></span>
-        <span class="panel-title" style="color:#d97706;">Shell Surface Girth (Smooth Arc)</span>
+        <span class="panel-title" style="color:#d97706;">Shell Surface Girth (Section Arc)</span>
       </div>
       <button id="btn-clear-girth" style="background:none; border:none; color:#ef4444; font-size:11px; cursor:pointer; text-decoration:underline;">Clear Path</button>
     </div>
@@ -493,10 +531,10 @@
     </div>
   </div>
 
-  <!-- INSPECT PANEL WITH SMART PART/DRAWING SEARCH -->
+  <!-- INSPECT PANEL WITH MULTI-SELECT SEARCH & SINGLE-LINE L x B x T -->
   <div id="inspect-panel" class="panel-bottom panel-inspect hud-glass">
     <div class="panel-head">
-      <span class="panel-title" style="color:#e11d48;">Part Dimensions, Girth & Weight</span>
+      <span class="panel-title" style="color:#e11d48;">Part Dimensions &amp; Weight</span>
       <div style="display:flex; gap:10px; align-items:center;">
         <label style="color:#059669; font-size:11px; font-weight:700; cursor:pointer; text-decoration:underline;">
           +COG
@@ -506,11 +544,11 @@
       </div>
     </div>
 
-    <!-- SMART SEARCH BAR (Isolates & Zooms on Match) -->
+    <!-- SMART MULTI-SELECT SEARCH BAR -->
     <div class="inspect-search-wrap">
       <div id="inspect-search-results"></div>
       <div class="inspect-search-row">
-        <input type="text" id="inspect-search-input" placeholder="🔍 Search Part or Drawing (e.g. W67, Bulkhead Fr. 164)..." autocomplete="off">
+        <input type="text" id="inspect-search-input" placeholder="🔍 Search &amp; Tick Parts (e.g. W67, Bulkhead Fr. 164)..." autocomplete="off">
         <button type="button" id="btn-clear-search" style="padding:0 10px; border-radius:6px; border:1px solid #cbd5e1; background:#f1f5f9; color:#475569; font-size:11px; font-weight:700; cursor:pointer;">✕</button>
       </div>
     </div>
@@ -519,34 +557,17 @@
       <div class="part-meta-item" style="grid-column: span 2;"><b>Part / Drg:</b> <span id="meta-part-name" style="color:#0284c7; font-weight:800;">None</span></div>
       <div class="part-meta-item"><b>Panel/Layer:</b> <span id="meta-part-layer" style="color:#0f172a;">--</span></div>
       <div class="part-meta-item" style="text-align:right;"><b>Weight:</b> <span id="meta-part-weight" style="color:#059669; font-weight:800;">--</span></div>
-      <div class="part-meta-item" style="grid-column: span 2;"><b>COG / Perim:</b> <span id="meta-part-perim" style="color:#d97706; font-weight:800;">--</span></div>
+      <div class="part-meta-item" style="grid-column: span 2;"><b>COG / Desc:</b> <span id="meta-part-perim" style="color:#d97706; font-weight:800;">--</span></div>
     </div>
-    <table class="dim-table">
-      <thead>
-        <tr>
-          <th>AXIS / MEASURE</th>
-          <th>COLOR CODE</th>
-          <th style="text-align:right;">DIMENSION (MM)</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr class="dim-row" onclick="window.highlightAxisDimension && window.highlightAxisDimension('x')">
-          <td><span class="dim-badge" style="background:#0284c7;"></span> Length (&Delta;X)</td>
-          <td style="color:#0284c7;">Tap for Blue Line</td>
-          <td id="part-bx" style="text-align:right; font-weight:800; color:#0284c7;">--</td>
-        </tr>
-        <tr class="dim-row" onclick="window.highlightAxisDimension && window.highlightAxisDimension('y')">
-          <td><span class="dim-badge" style="background:#059669;"></span> Breadth (&Delta;Y)</td>
-          <td style="color:#059669;">Tap for Green Line</td>
-          <td id="part-by" style="text-align:right; font-weight:800; color:#059669;">--</td>
-        </tr>
-        <tr class="dim-row" onclick="window.highlightAxisDimension && window.highlightAxisDimension('z')">
-          <td><span class="dim-badge" style="background:#e11d48;"></span> Depth/Thk (&Delta;Z)</td>
-          <td style="color:#e11d48;">Tap for Red Line</td>
-          <td id="part-bz" style="text-align:right; font-weight:800; color:#e11d48;">--</td>
-        </tr>
-      </tbody>
-    </table>
+
+    <!-- SINGLE-LINE L x B x T (X,Y,Z) WITH CLICKABLE AXIS LINES -->
+    <div class="lbt-compact-row">
+      <span class="lbt-compact-label">
+        L &times; B &times; T (<span class="lbt-axis-link" style="color:#0284c7;" onclick="window.highlightAxisDimension && window.highlightAxisDimension('x')">X</span>,<span class="lbt-axis-link" style="color:#059669;" onclick="window.highlightAxisDimension && window.highlightAxisDimension('y')">Y</span>,<span class="lbt-axis-link" style="color:#e11d48;" onclick="window.highlightAxisDimension && window.highlightAxisDimension('z')">Z</span>):
+      </span>
+      <span id="part-lbt-val">---</span>
+    </div>
+
     <div style="display:flex; gap:8px;">
       <button id="btn-hide-part" style="flex:1; padding:7px; font-size:11px; font-weight:700; border-radius:4px; background:#ffe4e6; color:#e11d48; border:1px solid #fecdd3; cursor:pointer;">Hide Part</button>
       <button id="btn-isolate-part" style="flex:1; padding:7px; font-size:11px; font-weight:700; border-radius:4px; background:#fef3c7; color:#d97706; border:1px solid #fde68a; cursor:pointer;">Isolate Part</button>
@@ -572,7 +593,7 @@
 
   <div id="info-pill" class="info-pill-container" title="Click for details">
     <div class="info-pill-icon">i</div>
-    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 3.2.0</div>
+    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 4.0.1</div>
   </div>
 
   <div id="loader">
@@ -595,13 +616,13 @@
     <div class="f-probe-hud">
       <div style="font-size:9.5px; font-weight:700; color:#94a3b8;">Depth from Sight Plane</div>
       <div id="f-probe-depth" style="font-size:20px; font-weight:800; color:#facc15; font-family:monospace;">0.0 mm</div>
-      <div id="f-probe-coord" style="font-size:10px; color:#38bdf8; font-family:monospace;">Touch & drag on plate</div>
+      <div id="f-probe-coord" style="font-size:10px; color:#38bdf8; font-family:monospace;">Touch &amp; drag on plate</div>
     </div>
 
     <div id="f-touch-pin"></div>
 
     <div class="f-control-card">
-      <h2>Local Sight Plane & Cut Settings</h2>
+      <h2>Local Sight Plane &amp; Cut Settings</h2>
       
       <div class="f-input-group">
         <div style="display:flex; justify-content:space-between;">
@@ -631,7 +652,7 @@
       <button class="f-btn f-btn-toggle" id="f-btn-toggle-datum">👁️ Toggle Sight Plane</button>
 
       <div style="margin-top:10px; border-top:1px solid #334155; padding-top:8px;">
-        <h2>Template Offsets & Sagitta (Warp Depth)</h2>
+        <h2>Template Offsets &amp; Sagitta (Warp Depth)</h2>
         <div style="max-height:110px; overflow-y:auto;">
           <table class="f-offset-table" id="f-sagitta-table">
             <thead>
@@ -653,6 +674,9 @@
     <div id="forming-canvas-container"></div>
   </div>
 
+  <!-- VTS Security & CAD Core Module -->
+  <script src="vts-core.js"></script>
+
   <!-- Main Modular Viewer Engine -->
   <script src="app.js"></script>
 
@@ -668,7 +692,7 @@
 
       function updateFormBtnState() {
         const name = partNameEl.innerText.trim();
-        const isSelected = (name !== '' && name !== 'None');
+        const isSelected = (name !== '' && name !== 'None' && name !== '---');
         btn.style.display = 'inline-flex';
         if (isSelected) {
           btn.innerText = 'SEND TO FORM';
@@ -697,4 +721,3 @@
   </script>
 </body>
 </html>
-
