@@ -13,6 +13,7 @@ let scene, camera, renderer, controls;
 const modelRoot = new THREE.Group();
 let meshList = [];
 let edgeLinesList = [];
+let sharedEdgeMaterial = null;
 let dirLight1, dirLight2, dirLight3, hemiLight, ambientLight;
 
 // MULTI-AXIS COMPOUND CLIPPING PLANES
@@ -167,7 +168,6 @@ async function deleteModelFromStorage(name) {
 function pad4(n) { return (4 - (n % 4)) % 4; }
 
 const VTS_SECURITY_CORE = (() => {
-  // Internal Master Keys (Pure-JS, APK WebView file:// compatible)
   const K0 = 0x56544053;
   const K1 = 0x4f465439;
   const K2 = 0x9e3779b9;
@@ -256,7 +256,6 @@ const VTS_SECURITY_CORE = (() => {
     return isSecureVTS2(u8) || isLegacyVTS1(u8);
   }
 
-  // Lossless Vertex Deduplication (Exact 32-bit float bit-match)
   function deduplicateMeshGeometry(mesh) {
     const geom = mesh.geometry;
     const posAttr = geom && geom.attributes && geom.attributes.position;
@@ -313,7 +312,7 @@ const VTS_SECURITY_CORE = (() => {
   function encode(meshes) {
     const encoder = new TextEncoder();
     const packedParts = [];
-    let payloadBytesLen = 4; // partCount (uint32)
+    let payloadBytesLen = 4;
 
     meshes.forEach((m) => {
       const dedup = deduplicateMeshGeometry(m);
@@ -335,7 +334,7 @@ const VTS_SECURITY_CORE = (() => {
       payloadBytesLen +=
         4 + nameBytes.length + namePad +
         4 + metaBytes.length + metaPad +
-        16 + // color, flags, uniqueVertCount, indexCount
+        16 +
         dedup.uniqueVerts.byteLength +
         idxByteLen + idxPad;
 
@@ -356,7 +355,6 @@ const VTS_SECURITY_CORE = (() => {
     const payloadU8 = new Uint8Array(totalBuffer, 32, payloadBytesLen);
     const payloadView = new DataView(totalBuffer, 32, payloadBytesLen);
 
-    // Write Plaintext Payload
     payloadView.setUint32(0, packedParts.length, true);
     let offset = 4;
 
@@ -384,20 +382,17 @@ const VTS_SECURITY_CORE = (() => {
       offset += p.dedup.indices.byteLength + p.idxPad;
     });
 
-    // Build 32-Byte Header with Fresh Random Nonce
     const nonce0 = (((Math.random() * 0xffffffff) >>> 0) ^ ((Date.now() & 0xffffffff) >>> 0)) >>> 0;
     const nonce1 = (((Math.random() * 0xffffffff) >>> 0) ^ (((performance.now() * 1000) | 0) >>> 0)) >>> 0;
 
-    fullU8[0] = 0x56; fullU8[1] = 0x54; fullU8[2] = 0x53; fullU8[3] = 0x32; // "VTS2"
+    fullU8[0] = 0x56; fullU8[1] = 0x54; fullU8[2] = 0x53; fullU8[3] = 0x32;
     headerView.setUint32(4, 0x00020001, true);
     headerView.setUint32(8, nonce0, true);
     headerView.setUint32(12, nonce1, true);
     headerView.setUint32(16, payloadBytesLen, true);
 
-    // Encrypt Payload In-Place
     transformKeystream(payloadU8, nonce0, nonce1);
 
-    // Compute 96-bit Anti-Tamper Integrity Tag
     const [mac0, mac1, mac2] = computeIntegrityTag(headerView, payloadU8);
     headerView.setUint32(20, mac0, true);
     headerView.setUint32(24, mac1, true);
@@ -451,7 +446,6 @@ const VTS_SECURITY_CORE = (() => {
       throw new Error('Security Alert: VTS file size mismatch (tampered or truncated).');
     }
 
-    // Copy payload so caller buffer isn't mutated unexpectedly
     const payloadCopy = new Uint8Array(buffer.slice(32));
     const [calc0, calc1, calc2] = computeIntegrityTag(headerView, payloadCopy);
 
@@ -463,7 +457,6 @@ const VTS_SECURITY_CORE = (() => {
       throw new Error('Security Alert: VTS file integrity check failed (file modified or corrupted).');
     }
 
-    // Decrypt Payload
     transformKeystream(payloadCopy, nonce0, nonce1);
 
     const pBuf = payloadCopy.buffer;
@@ -508,7 +501,6 @@ const VTS_SECURITY_CORE = (() => {
         offset += indexCount * 2 + pad4(indexCount * 2);
       }
 
-      // Reconstruct exact lossless Float32 position buffer
       const floatData = new Float32Array(indexCount * 3);
       for (let k = 0; k < indexCount; k++) {
         const vi = indices[k] * 3;
@@ -692,13 +684,11 @@ function handleCogExcelUpload(evt) {
         throw new Error('No valid COG rows found in this Excel sheet.');
       }
 
-      // Compute 3D centroids for all meshes
       const meshCentroids = meshList.map((mesh) => {
         mesh.updateMatrixWorld(true);
         return computeMeshCentroid(mesh);
       });
 
-      // Auto-detect whether Y-axis (Port/Stbd) is mirrored between 3DM and CADMATIC Excel
       let avgMeshY = 0, validMeshCount = 0;
       meshCentroids.forEach(c => {
         if (c) { avgMeshY += c.y; validMeshCount++; }
@@ -711,7 +701,6 @@ function handleCogExcelUpload(evt) {
 
       const ySign = (avgMeshY * avgExcelB < 0) ? -1 : 1;
 
-      // Build all candidate pairs with corrected Y sign
       const pairs = [];
       meshCentroids.forEach((c, mIdx) => {
         if (!c) return;
@@ -725,7 +714,6 @@ function handleCogExcelUpload(evt) {
         });
       });
 
-      // Greedy 1-to-1 optimal assignment (closest pairs matched first)
       pairs.sort((a, b) => a.dist - b.dist);
 
       const assignedMeshes = new Set();
@@ -777,7 +765,7 @@ function handleCogExcelUpload(evt) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 3. THREE.JS INITIALIZATION WITH BALANCED LIGHTING
+// 3. THREE.JS INITIALIZATION WITH HIGH-CONTRAST 3D SHADING
 // ═══════════════════════════════════════════════════════════
 function initThree() {
   const container = document.getElementById('viewport');
@@ -807,22 +795,23 @@ function initThree() {
   controls.panSpeed = 0.8;
   controls.screenSpacePanning = true;
 
-  ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+  // High-Contrast 3D Shading: clear light/shadow contrast across angled plates & stiffeners
+  ambientLight = new THREE.AmbientLight(0xffffff, 0.22);
   scene.add(ambientLight);
 
-  hemiLight = new THREE.HemisphereLight(0xffffff, 0x475569, 0.4);
+  hemiLight = new THREE.HemisphereLight(0xffffff, 0x1e293b, 0.28);
   hemiLight.position.set(0, 0, 5000);
   scene.add(hemiLight);
 
-  dirLight1 = new THREE.DirectionalLight(0xffffff, 0.75);
-  dirLight1.position.set(6000, -5000, 7000);
+  dirLight1 = new THREE.DirectionalLight(0xffffff, 1.15);
+  dirLight1.position.set(6000, -5000, 7500);
   scene.add(dirLight1);
 
-  dirLight2 = new THREE.DirectionalLight(0x94a3b8, 0.45);
-  dirLight2.position.set(-6000, 6000, -4000);
+  dirLight2 = new THREE.DirectionalLight(0xcbd5e1, 0.42);
+  dirLight2.position.set(-6500, 5500, 2000);
   scene.add(dirLight2);
 
-  dirLight3 = new THREE.DirectionalLight(0x64748b, 0.3);
+  dirLight3 = new THREE.DirectionalLight(0x475569, 0.15);
   dirLight3.position.set(0, 0, -8000);
   scene.add(dirLight3);
 
@@ -876,12 +865,21 @@ function onWindowResize() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 4. MODEL LIFECYCLE
+// 4. MODEL LIFECYCLE & CRISP PART EDGE OUTLINES
 // ═══════════════════════════════════════════════════════════
 function clearModelScene() {
-  while (modelRoot.children.length > 0) modelRoot.remove(modelRoot.children[0]);
-  meshList = [];
+  edgeLinesList.forEach(line => {
+    if (line.geometry) line.geometry.dispose();
+  });
   edgeLinesList = [];
+
+  while (modelRoot.children.length > 0) {
+    const child = modelRoot.children[0];
+    if (child.geometry) child.geometry.dispose();
+    if (child.material) child.material.dispose();
+    modelRoot.remove(child);
+  }
+  meshList = [];
   clearMeasurements();
   clearGirthMeasurement();
   clearCoordinatePoint();
@@ -894,11 +892,42 @@ function clearModelScene() {
   if (banner) banner.style.display = 'none';
 }
 
+function buildPartEdgeLines() {
+  edgeLinesList.forEach(line => {
+    if (line.parent) line.parent.remove(line);
+    if (line.geometry) line.geometry.dispose();
+  });
+  edgeLinesList = [];
+
+  if (!sharedEdgeMaterial) {
+    sharedEdgeMaterial = new THREE.LineBasicMaterial({
+      color: 0x0f172a,
+      transparent: true,
+      opacity: 0.35
+    });
+  }
+  sharedEdgeMaterial.clippingPlanes = [];
+  sharedEdgeMaterial.needsUpdate = true;
+
+  meshList.forEach(m => {
+    if (!m.isMesh || !m.geometry) return;
+    const pos = m.geometry.attributes.position;
+    if (!pos || pos.count > 120000) return;
+
+    const edgesGeom = new THREE.EdgesGeometry(m.geometry, 28);
+    const line = new THREE.LineSegments(edgesGeom, sharedEdgeMaterial);
+    line.visible = (activeProfile === 'PRO');
+    m.add(line);
+    edgeLinesList.push(line);
+  });
+}
+
 function calibrateModelView() {
   modelBBox.setFromObject(modelRoot);
   const center = modelBBox.getCenter(new THREE.Vector3());
   controls.target.copy(center);
 
+  buildPartEdgeLines();
   setCameraView('iso');
   hideLoader();
 }
@@ -1069,7 +1098,6 @@ function load3ddBuffer(textData, fileName) {
         throw new Error('No 3D Face Sets (fs) found in this .3dd file.');
       }
 
-      // If the .3dd file already has >1 distinct color, keep original colors
       const useOriginalColors = uniqueFileColors.size > 1;
 
       const COLOR_FB = 0xf97316;     // Orange (Flat Bar)
@@ -2490,12 +2518,10 @@ function applyCompoundClippingPlanes() {
     }
   });
 
-  edgeLinesList.forEach(line => {
-    if (line.material) {
-      line.material.clippingPlanes = activeList;
-      line.material.needsUpdate = true;
-    }
-  });
+  if (sharedEdgeMaterial) {
+    sharedEdgeMaterial.clippingPlanes = activeList;
+    sharedEdgeMaterial.needsUpdate = true;
+  }
 }
 
 function resetAllClippingPlanes() {
@@ -2513,12 +2539,10 @@ function resetAllClippingPlanes() {
       m.material.needsUpdate = true;
     }
   });
-  edgeLinesList.forEach(line => {
-    if (line.material) {
-      line.material.clippingPlanes = [];
-      line.material.needsUpdate = true;
-    }
-  });
+  if (sharedEdgeMaterial) {
+    sharedEdgeMaterial.clippingPlanes = [];
+    sharedEdgeMaterial.needsUpdate = true;
+  }
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -3022,7 +3046,6 @@ if ('launchQueue' in window && typeof LaunchParams !== 'undefined' && 'files' in
       const file = await launchParams.files[0].getFile();
       if (!file) return;
 
-      // Wait until 3D viewport is initialized on cold start
       let uiTries = 0;
       while ((!scene || !renderer) && uiTries < 50) {
         await new Promise(r => setTimeout(r, 100));
@@ -3031,7 +3054,6 @@ if ('launchQueue' in window && typeof LaunchParams !== 'undefined' && 'files' in
 
       const lowerName = file.name.toLowerCase();
 
-      // Wait for WASM engines if opening 3DM / STEP / IGES on cold start
       if (lowerName.endsWith('.3dm')) {
         showLoader('Initializing 3DM Engine...');
         let tries = 0;
@@ -3056,7 +3078,6 @@ if ('launchQueue' in window && typeof LaunchParams !== 'undefined' && 'files' in
 
       handleFileSelect({ target: { files: [file], value: '' } });
 
-      // Ensure Recent modal stays closed if IndexedDB finishes loading slightly later
       setTimeout(() => {
         const rm = document.getElementById('recent-modal');
         if (rm) rm.style.display = 'none';
@@ -3067,4 +3088,3 @@ if ('launchQueue' in window && typeof LaunchParams !== 'undefined' && 'files' in
     }
   });
 }
-
