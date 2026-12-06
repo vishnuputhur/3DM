@@ -1,8 +1,10 @@
 'use strict';
 
 // ═══════════════════════════════════════════════════════════
-// GLOBAL ENGINE & SCENE STATE
+// GLOBAL ENGINE & SCENE STATE (v4.0.1)
 // ═══════════════════════════════════════════════════════════
+const APP_VERSION = '4.0.1';
+
 let rhinoReady = false;
 let rhinoModule = null;
 
@@ -43,6 +45,7 @@ let pivotIndicatorTimer = null;
 
 let snapCursorEl = null, activeSnappedPoint = null, selectedColorDotHex = null;
 let selectedObject = null, selectedLocalBox = null;
+const selectedPartsSet = new Set();
 const dimensionLinesGroup = new THREE.Group();
 
 let currentScale = window.innerWidth >= 768 ? 1.25 : 1.0;
@@ -54,6 +57,7 @@ let currentLoadedFileName = 'model.vts';
 // Magnifier Loupe State
 let isInspectingLoupe = false;
 let loupePendingUpdate = false;
+let loupeHoldTimer = null;
 const lastLoupePointer = { x: 0, y: 0 };
 let pointerDownPos = { x: 0, y: 0, time: 0 };
 
@@ -164,375 +168,22 @@ async function deleteModelFromStorage(name) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2. VTS SECURITY CORE (LOSSLESS INDEXING + PURE-JS CIPHER + ANTI-TAMPER)
+// 2. VTS CORE BRIDGE (DELEGATES TO vts-core.js)
 // ═══════════════════════════════════════════════════════════
-function pad4(n) { return (4 - (n % 4)) % 4; }
-
-const VTS_SECURITY_CORE = (() => {
-  const K0 = 0x56544053;
-  const K1 = 0x4f465439;
-  const K2 = 0x9e3779b9;
-  const K3 = 0x85ebca6b;
-
-  function mix32(h) {
-    h ^= h >>> 16;
-    h = Math.imul(h, 0x85ebca6b);
-    h ^= h >>> 13;
-    h = Math.imul(h, 0xc2b2ae35);
-    h ^= h >>> 16;
-    return h >>> 0;
+function getVtsCore() {
+  if (typeof window.VTS_SECURITY_CORE === 'undefined') {
+    throw new Error('vts-core.js module not loaded. Ensure <script src="vts-core.js"></script> is above app.js in index.html.');
   }
-
-  function computeIntegrityTag(headerView, payloadBytes) {
-    let h0 = mix32(K0 ^ headerView.getUint32(4, true) ^ headerView.getUint32(8, true));
-    let h1 = mix32(K1 ^ headerView.getUint32(12, true) ^ headerView.getUint32(16, true));
-    let h2 = mix32(K2 ^ payloadBytes.length);
-
-    const wordLen = payloadBytes.length >>> 2;
-    const words = new Uint32Array(payloadBytes.buffer, payloadBytes.byteOffset, wordLen);
-
-    for (let i = 0; i < wordLen; i++) {
-      const w = words[i];
-      h0 = mix32(h0 ^ w);
-      h1 = mix32(h1 + ((w << 7) | (w >>> 25)));
-      h2 = mix32(h2 ^ (w + K3));
-    }
-
-    const tailStart = wordLen << 2;
-    for (let i = tailStart; i < payloadBytes.length; i++) {
-      const b = payloadBytes[i];
-      h0 = mix32(h0 ^ (b << ((i & 3) * 8)));
-      h1 = mix32(h1 + b + K2);
-      h2 = mix32(h2 ^ (b * 0x01000193));
-    }
-
-    return [h0 >>> 0, h1 >>> 0, h2 >>> 0];
-  }
-
-  function transformKeystream(bytes, n0, n1) {
-    let s0 = mix32(K0 ^ n0);
-    let s1 = mix32(K1 ^ n1);
-    let s2 = mix32(K2 ^ n0 ^ n1);
-    let s3 = mix32(K3 + (n0 ^ 0xa5a5a5a5));
-
-    const wordLen = bytes.length >>> 2;
-    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordLen);
-
-    for (let i = 0; i < wordLen; i++) {
-      let t = s3;
-      const s = s0;
-      s3 = s2;
-      s2 = s1;
-      s1 = s;
-      t ^= t << 11;
-      t ^= t >>> 8;
-      s0 = (t ^ s ^ (s >>> 19)) >>> 0;
-      const ks = (s0 + mix32(s1 + i)) >>> 0;
-      words[i] = (words[i] ^ ks) >>> 0;
-    }
-
-    const tailStart = wordLen << 2;
-    if (tailStart < bytes.length) {
-      let t = s3;
-      const s = s0;
-      t ^= t << 11;
-      t ^= t >>> 8;
-      const finalWord = ((t ^ s ^ (s >>> 19)) + mix32(s1 + wordLen)) >>> 0;
-      for (let i = tailStart; i < bytes.length; i++) {
-        const shift = (i - tailStart) * 8;
-        bytes[i] ^= (finalWord >>> shift) & 0xff;
-      }
-    }
-  }
-
-  function isLegacyVTS1(u8) {
-    return u8 && u8.length >= 8 && u8[0] === 0x56 && u8[1] === 0x54 && u8[2] === 0x53 && u8[3] === 0x31;
-  }
-
-  function isSecureVTS2(u8) {
-    return u8 && u8.length >= 32 && u8[0] === 0x56 && u8[1] === 0x54 && u8[2] === 0x53 && u8[3] === 0x32;
-  }
-
-  function isVTSBuffer(u8) {
-    return isSecureVTS2(u8) || isLegacyVTS1(u8);
-  }
-
-  function deduplicateMeshGeometry(mesh) {
-    const geom = mesh.geometry;
-    const posAttr = geom && geom.attributes && geom.attributes.position;
-    if (!posAttr || posAttr.count === 0) return null;
-
-    const idxAttr = geom.index;
-    const totalVerts = idxAttr ? idxAttr.count : posAttr.count;
-    if (totalVerts === 0) return null;
-
-    const f32 = new Float32Array(3);
-    const u32 = new Uint32Array(f32.buffer);
-    const vertMap = new Map();
-    const uniqueCoords = [];
-    const indexList = new Uint32Array(totalVerts);
-
-    for (let i = 0; i < totalVerts; i++) {
-      const srcIdx = idxAttr ? idxAttr.getX(i) : i;
-      const rx = posAttr.getX(srcIdx);
-      const ry = posAttr.getY(srcIdx);
-      const rz = posAttr.getZ(srcIdx);
-
-      const x = rx === 0 ? 0 : rx;
-      const y = ry === 0 ? 0 : ry;
-      const z = rz === 0 ? 0 : rz;
-
-      f32[0] = x;
-      f32[1] = y;
-      f32[2] = z;
-
-      const key = `${u32[0]}_${u32[1]}_${u32[2]}`;
-      let mappedIdx = vertMap.get(key);
-      if (mappedIdx === undefined) {
-        mappedIdx = uniqueCoords.length / 3;
-        vertMap.set(key, mappedIdx);
-        uniqueCoords.push(x, y, z);
-      }
-      indexList[i] = mappedIdx;
-    }
-
-    const uniqueVertCount = uniqueCoords.length / 3;
-    const useUint32Indices = uniqueVertCount > 65535;
-    const compactIndices = useUint32Indices ? indexList : new Uint16Array(indexList);
-
-    return {
-      uniqueVerts: new Float32Array(uniqueCoords),
-      uniqueVertCount,
-      indices: compactIndices,
-      indexCount: totalVerts,
-      useUint32Indices,
-      isLineSegments: Boolean(mesh.isLineSegments)
-    };
-  }
-
-  function encode(meshes) {
-    const encoder = new TextEncoder();
-    const packedParts = [];
-    let payloadBytesLen = 4;
-
-    meshes.forEach((m) => {
-      const dedup = deduplicateMeshGeometry(m);
-      if (!dedup) return;
-
-      const nameBytes = encoder.encode(m.userData.name || 'Part');
-      const panelVal = m.userData.layerName || 'Default';
-      const weightVal = m.userData.cogWeight || '';
-      const descVal = m.userData.cogDesc || '';
-      const metaStr = (weightVal || descVal) ? `${panelVal}|${weightVal}|${descVal}` : panelVal;
-      const metaBytes = encoder.encode(metaStr);
-
-      const color = (m.material && m.material.color) ? m.material.color.getHex() : 0x3b82f6;
-      const namePad = pad4(nameBytes.length);
-      const metaPad = pad4(metaBytes.length);
-      const idxByteLen = dedup.indices.byteLength;
-      const idxPad = pad4(idxByteLen);
-
-      payloadBytesLen +=
-        4 + nameBytes.length + namePad +
-        4 + metaBytes.length + metaPad +
-        16 +
-        dedup.uniqueVerts.byteLength +
-        idxByteLen + idxPad;
-
-      packedParts.push({
-        nameBytes, namePad,
-        metaBytes, metaPad,
-        color,
-        dedup,
-        idxPad
-      });
-    });
-
-    if (packedParts.length === 0) return null;
-
-    const totalBuffer = new ArrayBuffer(32 + payloadBytesLen);
-    const fullU8 = new Uint8Array(totalBuffer);
-    const headerView = new DataView(totalBuffer, 0, 32);
-    const payloadU8 = new Uint8Array(totalBuffer, 32, payloadBytesLen);
-    const payloadView = new DataView(totalBuffer, 32, payloadBytesLen);
-
-    payloadView.setUint32(0, packedParts.length, true);
-    let offset = 4;
-
-    packedParts.forEach((p) => {
-      payloadView.setUint32(offset, p.nameBytes.length, true); offset += 4;
-      payloadU8.set(p.nameBytes, offset); offset += p.nameBytes.length + p.namePad;
-
-      payloadView.setUint32(offset, p.metaBytes.length, true); offset += 4;
-      payloadU8.set(p.metaBytes, offset); offset += p.metaBytes.length + p.metaPad;
-
-      const flags = (p.dedup.isLineSegments ? 1 : 0) | (p.dedup.useUint32Indices ? 2 : 0);
-      payloadView.setUint32(offset, p.color, true); offset += 4;
-      payloadView.setUint32(offset, flags, true); offset += 4;
-      payloadView.setUint32(offset, p.dedup.uniqueVertCount, true); offset += 4;
-      payloadView.setUint32(offset, p.dedup.indexCount, true); offset += 4;
-
-      new Float32Array(totalBuffer, 32 + offset, p.dedup.uniqueVerts.length).set(p.dedup.uniqueVerts);
-      offset += p.dedup.uniqueVerts.byteLength;
-
-      if (p.dedup.useUint32Indices) {
-        new Uint32Array(totalBuffer, 32 + offset, p.dedup.indexCount).set(p.dedup.indices);
-      } else {
-        new Uint16Array(totalBuffer, 32 + offset, p.dedup.indexCount).set(p.dedup.indices);
-      }
-      offset += p.dedup.indices.byteLength + p.idxPad;
-    });
-
-    const nonce0 = (((Math.random() * 0xffffffff) >>> 0) ^ ((Date.now() & 0xffffffff) >>> 0)) >>> 0;
-    const nonce1 = (((Math.random() * 0xffffffff) >>> 0) ^ (((performance.now() * 1000) | 0) >>> 0)) >>> 0;
-
-    fullU8[0] = 0x56; fullU8[1] = 0x54; fullU8[2] = 0x53; fullU8[3] = 0x32;
-    headerView.setUint32(4, 0x00020001, true);
-    headerView.setUint32(8, nonce0, true);
-    headerView.setUint32(12, nonce1, true);
-    headerView.setUint32(16, payloadBytesLen, true);
-
-    transformKeystream(payloadU8, nonce0, nonce1);
-
-    const [mac0, mac1, mac2] = computeIntegrityTag(headerView, payloadU8);
-    headerView.setUint32(20, mac0, true);
-    headerView.setUint32(24, mac1, true);
-    headerView.setUint32(28, mac2, true);
-
-    return totalBuffer;
-  }
-
-  function decodeLegacyVTS1(buffer) {
-    const view = new DataView(buffer);
-    const partCount = view.getUint32(4, true);
-    let offset = 8;
-    const decoder = new TextDecoder();
-    const items = [];
-
-    for (let i = 0; i < partCount; i++) {
-      const nameLen = view.getUint32(offset, true); offset += 4;
-      const name = decoder.decode(new Uint8Array(buffer, offset, nameLen));
-      offset += nameLen + pad4(nameLen);
-
-      const layerLen = view.getUint32(offset, true); offset += 4;
-      const rawLayer = decoder.decode(new Uint8Array(buffer, offset, layerLen));
-      offset += layerLen + pad4(layerLen);
-
-      const segments = rawLayer.split('|');
-      const layer = segments[0] || 'Default';
-      const cogWeight = segments[1] || '';
-      const cogDesc = segments.slice(2).join('|') || '';
-
-      const color = view.getUint32(offset, true); offset += 4;
-      const floatCount = view.getUint32(offset, true); offset += 4;
-      const floatData = new Float32Array(buffer.slice(offset, offset + floatCount * 4));
-      offset += floatCount * 4;
-
-      items.push({ name, layer, cogWeight, cogDesc, color, floatData, isLineSegments: false });
-    }
-    return items;
-  }
-
-  function decodeSecureVTS2(buffer) {
-    if (buffer.byteLength < 36) {
-      throw new Error('Security Alert: Corrupted VTS2 header.');
-    }
-
-    const headerView = new DataView(buffer, 0, 32);
-    const nonce0 = headerView.getUint32(8, true);
-    const nonce1 = headerView.getUint32(12, true);
-    const expectedPayloadLen = headerView.getUint32(16, true);
-
-    if (buffer.byteLength !== 32 + expectedPayloadLen) {
-      throw new Error('Security Alert: VTS file size mismatch (tampered or truncated).');
-    }
-
-    const payloadCopy = new Uint8Array(buffer.slice(32));
-    const [calc0, calc1, calc2] = computeIntegrityTag(headerView, payloadCopy);
-
-    const stored0 = headerView.getUint32(20, true);
-    const stored1 = headerView.getUint32(24, true);
-    const stored2 = headerView.getUint32(28, true);
-
-    if (calc0 !== stored0 || calc1 !== stored1 || calc2 !== stored2) {
-      throw new Error('Security Alert: VTS file integrity check failed (file modified or corrupted).');
-    }
-
-    transformKeystream(payloadCopy, nonce0, nonce1);
-
-    const pBuf = payloadCopy.buffer;
-    const pView = new DataView(pBuf);
-    const decoder = new TextDecoder();
-
-    const partCount = pView.getUint32(0, true);
-    let offset = 4;
-    const items = [];
-
-    for (let i = 0; i < partCount; i++) {
-      const nameLen = pView.getUint32(offset, true); offset += 4;
-      const name = decoder.decode(new Uint8Array(pBuf, offset, nameLen));
-      offset += nameLen + pad4(nameLen);
-
-      const metaLen = pView.getUint32(offset, true); offset += 4;
-      const rawMeta = decoder.decode(new Uint8Array(pBuf, offset, metaLen));
-      offset += metaLen + pad4(metaLen);
-
-      const segments = rawMeta.split('|');
-      const layer = segments[0] || 'Default';
-      const cogWeight = segments[1] || '';
-      const cogDesc = segments.slice(2).join('|') || '';
-
-      const color = pView.getUint32(offset, true); offset += 4;
-      const flags = pView.getUint32(offset, true); offset += 4;
-      const uniqueVertCount = pView.getUint32(offset, true); offset += 4;
-      const indexCount = pView.getUint32(offset, true); offset += 4;
-
-      const isLineSegments = (flags & 1) !== 0;
-      const useUint32Indices = (flags & 2) !== 0;
-
-      const uniqueVerts = new Float32Array(pBuf, offset, uniqueVertCount * 3);
-      offset += uniqueVertCount * 3 * 4;
-
-      let indices;
-      if (useUint32Indices) {
-        indices = new Uint32Array(pBuf, offset, indexCount);
-        offset += indexCount * 4;
-      } else {
-        indices = new Uint16Array(pBuf, offset, indexCount);
-        offset += indexCount * 2 + pad4(indexCount * 2);
-      }
-
-      const floatData = new Float32Array(indexCount * 3);
-      for (let k = 0; k < indexCount; k++) {
-        const vi = indices[k] * 3;
-        const dst = k * 3;
-        floatData[dst] = uniqueVerts[vi];
-        floatData[dst + 1] = uniqueVerts[vi + 1];
-        floatData[dst + 2] = uniqueVerts[vi + 2];
-      }
-
-      items.push({ name, layer, cogWeight, cogDesc, color, floatData, isLineSegments });
-    }
-
-    return items;
-  }
-
-  function decode(buffer) {
-    const u8 = new Uint8Array(buffer);
-    if (isSecureVTS2(u8)) return decodeSecureVTS2(buffer);
-    if (isLegacyVTS1(u8)) return decodeLegacyVTS1(buffer);
-    throw new Error('Invalid or unrecognized .vts file signature.');
-  }
-
-  return { encode, decode, isVTSBuffer, isLegacyVTS1 };
-})();
+  window.VTS_SECURITY_CORE.authorize('VT@SOFT_CSL_3D_VIEWER');
+  return window.VTS_SECURITY_CORE;
+}
 
 function encodeModelToBinaryVTS() {
-  return VTS_SECURITY_CORE.encode(meshList);
+  return getVtsCore().encode(meshList);
 }
 
 function loadBinaryVTSBuffer(buffer) {
-  const parts = VTS_SECURITY_CORE.decode(buffer);
+  const parts = getVtsCore().decode(buffer);
   clearModelScene();
 
   parts.forEach((p) => {
@@ -561,6 +212,7 @@ function loadBinaryVTSBuffer(buffer) {
       name: p.name,
       layerName: p.layer,
       cogWeight: p.cogWeight,
+      cogThickness: p.cogThickness || '',
       cogDesc: p.cogDesc,
       originalColor: p.color,
       trueOriginalColor: p.color
@@ -576,7 +228,7 @@ function loadBinaryVTSBuffer(buffer) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 2B. CADMATIC COG EXCEL SYNC ENGINE (AUTO PORT/STBD Y-MIRROR)
+// 2B. CADMATIC COG EXCEL SYNC (PARSING DELEGATED TO vts-core.js)
 // ═══════════════════════════════════════════════════════════
 function computeMeshCentroid(mesh) {
   const pos = mesh.geometry && mesh.geometry.attributes && mesh.geometry.attributes.position;
@@ -611,10 +263,7 @@ function computeMeshCentroid(mesh) {
     }
   }
 
-  if (totalArea > 0) {
-    return centroid.divideScalar(totalArea);
-  }
-
+  if (totalArea > 0) return centroid.divideScalar(totalArea);
   const box = new THREE.Box3().setFromObject(mesh);
   return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
 }
@@ -639,55 +288,7 @@ function handleCogExcelUpload(evt) {
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
 
-      let colMap = { part: 0, panel: 1, cogL: 3, cogB: 4, cogH: 5, weight: 6, desc: 7 };
-      const cogRecords = [];
-
-      rows.forEach((row) => {
-        if (!Array.isArray(row) || row.length < 2) return;
-
-        const lowerCells = row.map(c => String(c || '').trim().toLowerCase());
-        const partIdx = lowerCells.indexOf('part');
-        if (partIdx !== -1 && (lowerCells.includes('panel') || lowerCells.some(h => h.includes('desc')))) {
-          colMap.part = partIdx;
-          lowerCells.forEach((h, idx) => {
-            if (h === 'panel') colMap.panel = idx;
-            else if (h.includes('cog l')) colMap.cogL = idx;
-            else if (h.includes('cog b')) colMap.cogB = idx;
-            else if (h.includes('cog h')) colMap.cogH = idx;
-            else if (h === 'weight') colMap.weight = idx;
-            else if (h.includes('desc')) colMap.desc = idx;
-          });
-          return;
-        }
-
-        const partRaw = String(row[colMap.part] || '').trim();
-        const descRaw = String(row[colMap.desc] || '').trim();
-        if (!partRaw || !descRaw) return;
-        if (partRaw.toLowerCase().includes('weight') || partRaw.toLowerCase().includes('project')) return;
-
-        const panelRaw = String(row[colMap.panel] || '').trim();
-        const cogL = parseFloat(row[colMap.cogL]);
-        const cogB = parseFloat(row[colMap.cogB]);
-        const cogH = parseFloat(row[colMap.cogH]);
-        const weightVal = parseFloat(row[colMap.weight]);
-
-        if (!isNaN(cogL) && !isNaN(cogB) && !isNaN(cogH)) {
-          cogRecords.push({
-            partRaw,
-            panel: panelRaw,
-            desc: descRaw,
-            cogL,
-            cogB,
-            cogH,
-            weight: isNaN(weightVal) ? '' : `${weightVal} KG`,
-            used: false
-          });
-        }
-      });
-
-      if (cogRecords.length === 0) {
-        throw new Error('No valid COG rows found in this Excel sheet.');
-      }
+      const cogRecords = getVtsCore().parseCogExcelRows(rows);
 
       const meshCentroids = meshList.map((mesh) => {
         mesh.updateMatrixWorld(true);
@@ -735,22 +336,19 @@ function handleCogExcelUpload(evt) {
         mesh.userData.name = rec.partRaw;
         mesh.userData.layerName = rec.panel || 'Default';
         mesh.userData.cogWeight = rec.weight;
+        if (rec.thickness) mesh.userData.cogThickness = rec.thickness;
         mesh.userData.cogDesc = rec.desc;
         matchedCount++;
       });
 
-      if (isAutoColorEnabled) {
-        applyAutoColorState(true);
-      }
+      if (isAutoColorEnabled) applyAutoColorState(true);
 
       if (currentLoadedFileName) {
         const buf = encodeModelToBinaryVTS();
         if (buf) await saveModelToStorage(currentLoadedFileName, buf);
       }
 
-      if (selectedObject) {
-        handleInspectClick({ object: selectedObject });
-      }
+      if (selectedObject) handleInspectClick({ object: selectedObject });
 
       const banner = document.getElementById('cog-prompt-banner');
       if (banner) banner.style.display = 'none';
@@ -804,7 +402,6 @@ function initThree() {
   controls.panSpeed = 0.8;
   controls.screenSpacePanning = true;
 
-  // High-Contrast 3D Shading: clear light/shadow contrast across angled plates & stiffeners
   ambientLight = new THREE.AmbientLight(0xffffff, 0.22);
   scene.add(ambientLight);
 
@@ -850,11 +447,8 @@ function initRhino() {
 async function initOCCT() {
   if (typeof occtimportjs === 'undefined') return;
   try {
-    occtEngine = await occtimportjs({
-      locateFile: (name) => './' + name
-    });
+    occtEngine = await occtimportjs({ locateFile: (name) => './' + name });
     occtReady = true;
-    console.log('OCCT Lightweight CAD Engine Ready');
   } catch (err) {
     console.warn('OCCT Engine load error:', err);
   }
@@ -875,7 +469,6 @@ function updateZoomAdaptiveEdges() {
   const camDist = camera.position.distanceTo(controls.target);
   const ratio = camDist / modelDiag;
 
-  // Hide dense edges when zoomed out (ratio > 0.55), smoothly show on close-up zoom
   if (ratio > 0.55) {
     if (sharedEdgeMaterial.visible) sharedEdgeMaterial.visible = false;
   } else {
@@ -915,6 +508,7 @@ function clearModelScene() {
     modelRoot.remove(child);
   }
   meshList = [];
+  selectedPartsSet.clear();
   isAutoColorEnabled = false;
   updateAutoColorButtonUI();
   clearMeasurements();
@@ -952,7 +546,6 @@ function buildPartEdgeLines() {
     const pos = m.geometry.attributes.position;
     if (!pos || pos.count > 120000) return;
 
-    // 48-degree threshold ignores curved hull plate sub-facets while keeping sharp structural edges
     const edgesGeom = new THREE.EdgesGeometry(m.geometry, 48);
     const line = new THREE.LineSegments(edgesGeom, sharedEdgeMaterial);
     m.add(line);
@@ -970,115 +563,8 @@ function calibrateModelView() {
   hideLoader();
 }
 
-// ═══════════════════════════════════════════════════════════
-// UNIVERSAL AUTO-COLOR ENGINE (FB, BP, STIFFENERS, DECKS, BULKHEADS, FRAMES)
-// ═══════════════════════════════════════════════════════════
 function applyAutoColorState(enable) {
-  isAutoColorEnabled = Boolean(enable);
-
-  const COLOR_FB = 0xf97316;     // Orange (Flat Bar)
-  const COLOR_BP = 0xfacc15;     // Yellow (Bulb Plate / HP)
-  const COLOR_STIFF = 0xe879f9;  // Pink/Magenta (Stiffeners / Brackets / Profiles)
-
-  const SECTION_PALETTE = [
-    0x38bdf8, 0x22c55e, 0x6366f1, 0x14b8a6, 0xef4444,
-    0x3b82f6, 0x84cc16, 0x8b5cf6, 0x06b6d4, 0xf43f5e,
-    0x10b981, 0x0ea5e9, 0xd946ef, 0x2563eb, 0x059669,
-    0x7c3aed, 0x0891b2, 0xe11d48, 0x4f46e5, 0x0d9488
-  ];
-
-  const sectionColorMap = {};
-  let sectionCursor = 0;
-
-  function getSectionColor(key) {
-    if (sectionColorMap[key] === undefined) {
-      sectionColorMap[key] = SECTION_PALETTE[sectionCursor % SECTION_PALETTE.length];
-      sectionCursor++;
-    }
-    return sectionColorMap[key];
-  }
-
-  const genericLayers = new Set([
-    '', 'default', 'layer 0', '0', 'step_body', 'iges_surface'
-  ]);
-
-  const tempBox = new THREE.Box3();
-  const tempSize = new THREE.Vector3();
-  const tempCenter = new THREE.Vector3();
-
-  meshList.forEach((m) => {
-    if (!m.material || !m.material.color) return;
-
-    if (m.userData.trueOriginalColor === undefined) {
-      m.userData.trueOriginalColor = m.userData.originalColor ?? m.material.color.getHex();
-    }
-
-    if (!isAutoColorEnabled) {
-      m.material.color.setHex(m.userData.trueOriginalColor);
-      m.material.needsUpdate = true;
-      return;
-    }
-
-    const pType = m.userData.partType || '';
-    const desc = m.userData.cogDesc || '';
-    const name = m.userData.name || '';
-    const layer = m.userData.layerName || '';
-    const combined = `${pType} ${desc} ${name} ${layer}`.toLowerCase();
-
-    let targetHex = null;
-
-    // 1. Structural Member Keyword Classification (FB, BP, Stiffeners/Brackets)
-    if (/\bfb\b|\bfb[\d_-]|flat\s*bar/.test(combined)) {
-      targetHex = COLOR_FB;
-    } else if (/\bbp\b|\bbp[\d_-]|\bhp\s*\d|bulb/.test(combined)) {
-      targetHex = COLOR_BP;
-    } else if (/\bstiff|stiffener|\bstf\b|bracket|\bbkt\b|profile|\bangle\b|\bt-bar\b|\bl-bar\b/.test(combined)) {
-      targetHex = COLOR_STIFF;
-    } else {
-      // 2. Panel / Section Metadata Classification (Frames, Bulkheads, Decks, Layers)
-      const cleanLayer = layer.trim();
-      if (!genericLayers.has(cleanLayer.toLowerCase())) {
-        targetHex = getSectionColor(`PANEL_${cleanLayer}`);
-      } else {
-        // 3. Smart Geometric Section Fallback (for .3dm / .stp without layer/COG metadata)
-        tempBox.setFromObject(m);
-        if (!tempBox.isEmpty()) {
-          tempBox.getSize(tempSize);
-          tempBox.getCenter(tempCenter);
-
-          const dims = [
-            { axis: 'x', val: tempSize.x },
-            { axis: 'y', val: tempSize.y },
-            { axis: 'z', val: tempSize.z }
-          ].sort((a, b) => b.val - a.val);
-
-          const dMax = dims[0].val;
-          const dMid = dims[1].val;
-          const dMin = dims[2].val;
-
-          // Slender bars -> Stiffener/Profile color
-          if (dMax / Math.max(dMid, 1) > 4.5 && dMid < 350) {
-            targetHex = COLOR_STIFF;
-          } else if (dims[2].axis === 'z') {
-            // Horizontal Decks grouped by Z-elevation
-            targetHex = getSectionColor(`DECK_Z_${Math.round(tempCenter.z / 450)}`);
-          } else if (dims[2].axis === 'x') {
-            // Transverse Frames / Bulkheads grouped by X-station
-            targetHex = getSectionColor(`FRAME_BHD_X_${Math.round(tempCenter.x / 550)}`);
-          } else {
-            // Longitudinal Girders / Side Shell grouped by Y-offset
-            targetHex = getSectionColor(`GIRDER_SHELL_Y_${Math.round(tempCenter.y / 550)}`);
-          }
-        } else {
-          targetHex = getSectionColor('MISC_SECTION');
-        }
-      }
-    }
-
-    m.material.color.setHex(targetHex);
-    m.material.needsUpdate = true;
-  });
-
+  isAutoColorEnabled = getVtsCore().applyAutoColor(meshList, enable);
   updateAutoColorButtonUI();
   populateColorPalette();
 }
@@ -1096,7 +582,7 @@ function updateAutoColorButtonUI() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// CADMATIC .3DD (ASCII 3D DUMP) NATIVE PARSER (ORIGINAL OR AUTO-COLOR)
+// CADMATIC .3DD LOADER (PARSING DELEGATED TO vts-core.js)
 // ═══════════════════════════════════════════════════════════
 function load3ddBuffer(textData, fileName) {
   showLoader(`Parsing CADMATIC .3DD: ${fileName}...`);
@@ -1104,164 +590,7 @@ function load3ddBuffer(textData, fileName) {
 
   setTimeout(() => {
     try {
-      const lines = textData.split(/\r?\n/);
-      const totalLines = lines.length;
-
-      const fileColorTable = {};
-      const uniqueFileColors = new Set();
-      const rawObjects = [];
-
-      let meta = {};
-      let colorIdx = 1;
-      let explicitRgbHex = null;
-      let colorGroups = {};
-
-      function resolve3ddColor(cIdx, rgbHex) {
-        if (rgbHex !== null && rgbHex !== undefined) return rgbHex;
-        if (fileColorTable[cIdx] !== undefined) return fileColorTable[cIdx];
-        if (cIdx > 0 && cIdx < ACI_COLORS.length) return ACI_COLORS[cIdx];
-        if (cIdx >= ACI_COLORS.length && cIdx <= 255) {
-          const hue = ((cIdx * 137.508) % 360) / 360;
-          return new THREE.Color().setHSL(hue, 0.72, 0.52).getHex();
-        }
-        if (cIdx > 255) return cIdx & 0xffffff;
-        return 0x38bdf8;
-      }
-
-      function flushCurrentObject() {
-        const keys = Object.keys(colorGroups);
-        if (keys.length > 0) {
-          const partName = meta['NCH_PART'] || meta['nam'] || `Part_${rawObjects.length + 1}`;
-          const panelName = meta['NCH_PANEL'] || meta['NCH_NCH_PANEL'] || 'Default';
-          const rawWt = meta['NCH_NCH_NETTO-WEIGHT'] || '';
-          const cogWeight = rawWt ? `${rawWt} KG` : '';
-          const cogDesc = meta['NCH_NCH_DESCRIPTION'] || meta['NCH_NCH_DRAWINGNAME'] || meta['typ'] || '';
-          const partType = meta['typ'] || '';
-
-          keys.forEach((colKey) => {
-            const positions = colorGroups[colKey];
-            if (!positions || positions.length < 9) return;
-
-            const originalHex = parseInt(colKey, 10);
-            uniqueFileColors.add(originalHex);
-
-            rawObjects.push({
-              positions,
-              originalHex,
-              partName,
-              panelName,
-              cogWeight,
-              cogDesc,
-              partType
-            });
-          });
-        }
-        meta = {};
-        colorIdx = 1;
-        explicitRgbHex = null;
-        colorGroups = {};
-      }
-
-      for (let i = 0; i < totalLines; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-
-        if (line.startsWith('I ') || line.startsWith('I\t')) {
-          if (Object.keys(colorGroups).length > 0) flushCurrentObject();
-          meta = {};
-          const body = line.slice(2);
-          const fields = body.split(';');
-          for (let f = 0; f < fields.length; f++) {
-            const field = fields[f].trim();
-            if (!field) continue;
-            const sp = field.indexOf(' ');
-            if (sp !== -1) {
-              const k = field.slice(0, sp).trim();
-              const v = field.slice(sp + 1).trim();
-              if (k && v) {
-                meta[k] = v;
-                if ((k === 'col' || k === 'clr' || k === 'color') && /^\d+$/.test(v)) {
-                  colorIdx = parseInt(v, 10);
-                }
-              }
-            }
-          }
-        } else if (line === '#') {
-          flushCurrentObject();
-        } else if (/^c\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i.test(line)) {
-          const cm = line.match(/^c\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
-          const idx = parseInt(cm[1], 10);
-          let r = parseFloat(cm[2]), g = parseFloat(cm[3]), b = parseFloat(cm[4]);
-          if (r > 1 || g > 1 || b > 1) { r /= 255; g /= 255; b /= 255; }
-          fileColorTable[idx] = new THREE.Color(r, g, b).getHex();
-        } else if (/^rgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i.test(line)) {
-          const rm = line.match(/^rgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
-          let r = parseFloat(rm[1]), g = parseFloat(rm[2]), b = parseFloat(rm[3]);
-          if (r > 1 || g > 1 || b > 1) { r /= 255; g /= 255; b /= 255; }
-          explicitRgbHex = new THREE.Color(r, g, b).getHex();
-        } else if (/^fs\s+(\d+)\s+(\d+)/i.test(line)) {
-          const match = line.match(/^fs\s+(\d+)\s+(\d+)/i);
-          const vCount = parseInt(match[1], 10);
-          const fCount = parseInt(match[2], 10);
-
-          const activeColorHex = resolve3ddColor(colorIdx, explicitRgbHex);
-          if (!colorGroups[activeColorHex]) colorGroups[activeColorHex] = [];
-          const targetPositions = colorGroups[activeColorHex];
-
-          const verts = [];
-          while (verts.length < vCount && i + 1 < totalLines) {
-            i++;
-            const vLine = lines[i].trim();
-            if (!vLine) continue;
-            const parts = vLine.split(/\s+/);
-            if (parts.length >= 3) {
-              verts.push([parseFloat(parts[0]), parseFloat(parts[1]), parseFloat(parts[2])]);
-            }
-          }
-
-          let facesRead = 0;
-          while (facesRead < fCount && i + 1 < totalLines) {
-            i++;
-            const fLine = lines[i].trim();
-            if (!fLine) continue;
-            const tokens = fLine.split(/\s+/);
-            const nVerts = parseInt(tokens[0], 10);
-
-            if (!isNaN(nVerts) && nVerts >= 3) {
-              const fIdx = [];
-              for (let t = 1; t < tokens.length && fIdx.length < nVerts; t++) {
-                if (/^\d+$/.test(tokens[t])) {
-                  fIdx.push(parseInt(tokens[t], 10));
-                }
-              }
-              for (let k = 1; k < fIdx.length - 1; k++) {
-                const v0 = verts[fIdx[0]];
-                const v1 = verts[fIdx[k]];
-                const v2 = verts[fIdx[k + 1]];
-                if (v0 && v1 && v2) {
-                  targetPositions.push(
-                    v0[0], v0[1], v0[2],
-                    v1[0], v1[1], v1[2],
-                    v2[0], v2[1], v2[2]
-                  );
-                }
-              }
-            }
-            facesRead++;
-          }
-        } else if (/^\d+$/.test(line)) {
-          colorIdx = parseInt(line, 10);
-          explicitRgbHex = null;
-        }
-      }
-
-      flushCurrentObject();
-
-      if (rawObjects.length === 0) {
-        throw new Error('No 3D Face Sets (fs) found in this .3dd file.');
-      }
-
-      const useOriginalColors = uniqueFileColors.size > 1;
+      const { rawObjects, useOriginalColors } = getVtsCore().parse3ddText(textData, ACI_COLORS);
 
       rawObjects.forEach((obj) => {
         const geom = new THREE.BufferGeometry();
@@ -1283,6 +612,7 @@ function load3ddBuffer(textData, fileName) {
           name: obj.partName,
           layerName: obj.panelName,
           cogWeight: obj.cogWeight,
+          cogThickness: obj.cogThickness || '',
           cogDesc: obj.cogDesc,
           partType: obj.partType,
           originalColor: obj.originalHex,
@@ -1295,8 +625,6 @@ function load3ddBuffer(textData, fileName) {
 
       calibrateModelView();
       applyCurrentProfileToMeshes();
-
-      // Auto-enable section colors if the .3dd only had a single monochrome color
       applyAutoColorState(!useOriginalColors);
 
       setTimeout(async () => {
@@ -1315,7 +643,7 @@ function load3ddBuffer(textData, fileName) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 3D DXF ADVANCED SMART-GROUPING & COMPLETE COLOR ENGINE
+// 3D DXF LOADER
 // ═══════════════════════════════════════════════════════════
 function loadDxfBuffer(textData, fileName) {
   showLoader(`Reconstructing CAD Members with Original Colors...`);
@@ -1329,7 +657,6 @@ function loadDxfBuffer(textData, fileName) {
 
       const parser = new DxfParser();
       const dxf = parser.parseSync(textData);
-
       if (!dxf) throw new Error('Corrupted or unreadable DXF structure.');
 
       const layerColorMap = {};
@@ -1349,7 +676,6 @@ function loadDxfBuffer(textData, fileName) {
           const blkName = ent.name;
           if (dxf.blocks && dxf.blocks[blkName] && dxf.blocks[blkName].entities) {
             const blk = dxf.blocks[blkName];
-            
             const m = new THREE.Matrix4();
             const posX = ent.position ? ent.position.x : 0;
             const posY = ent.position ? ent.position.y : 0;
@@ -1408,7 +734,6 @@ function loadDxfBuffer(textData, fileName) {
 
       expandedEntities.forEach((ent) => {
         const lName = ent.layer || 'Default';
-        
         let resolvedColor = 0x38bdf8;
         if (ent.color !== undefined && ent.color !== 0 && ent.color !== 256) {
           resolvedColor = resolveAciColor(ent.color);
@@ -1421,7 +746,6 @@ function loadDxfBuffer(textData, fileName) {
         const partKey = ent._blockRefName 
           ? `BLK_${ent._blockRefName}_${resolvedColor.toString(16)}` 
           : `LYR_${lName}_${resolvedColor.toString(16)}`;
-
         const partDisplayName = ent._blockRefName || `${lName}_Member`;
 
         if (!partBuckets[partKey]) {
@@ -1437,24 +761,16 @@ function loadDxfBuffer(textData, fileName) {
         if (ent.type === '3DFACE' || ent.type === 'SOLID') {
           const v = ent.vertices;
           if (!v || v.length < 3) return;
-
-          partBuckets[partKey].faceCoords.push(v[0].x, v[0].y, v[0].z || 0);
-          partBuckets[partKey].faceCoords.push(v[1].x, v[1].y, v[1].z || 0);
-          partBuckets[partKey].faceCoords.push(v[2].x, v[2].y, v[2].z || 0);
-
+          partBuckets[partKey].faceCoords.push(v[0].x, v[0].y, v[0].z || 0, v[1].x, v[1].y, v[1].z || 0, v[2].x, v[2].y, v[2].z || 0);
           if (v.length >= 4 && (v[2].x !== v[3].x || v[2].y !== v[3].y || (v[2].z || 0) !== (v[3].z || 0))) {
-            partBuckets[partKey].faceCoords.push(v[0].x, v[0].y, v[0].z || 0);
-            partBuckets[partKey].faceCoords.push(v[2].x, v[2].y, v[2].z || 0);
-            partBuckets[partKey].faceCoords.push(v[3].x, v[3].y, v[3].z || 0);
+            partBuckets[partKey].faceCoords.push(v[0].x, v[0].y, v[0].z || 0, v[2].x, v[2].y, v[2].z || 0, v[3].x, v[3].y, v[3].z || 0);
           }
         } else if (['LINE', 'LWPOLYLINE', 'POLYLINE', 'SPLINE'].includes(ent.type)) {
           if (ent.type === 'LINE' && ent.vertices && ent.vertices.length >= 2) {
-            partBuckets[partKey].lineCoords.push(ent.vertices[0].x, ent.vertices[0].y, ent.vertices[0].z || 0);
-            partBuckets[partKey].lineCoords.push(ent.vertices[1].x, ent.vertices[1].y, ent.vertices[1].z || 0);
+            partBuckets[partKey].lineCoords.push(ent.vertices[0].x, ent.vertices[0].y, ent.vertices[0].z || 0, ent.vertices[1].x, ent.vertices[1].y, ent.vertices[1].z || 0);
           } else if (ent.vertices && ent.vertices.length >= 2) {
             for (let i = 0; i < ent.vertices.length - 1; i++) {
-              partBuckets[partKey].lineCoords.push(ent.vertices[i].x, ent.vertices[i].y, ent.vertices[i].z || 0);
-              partBuckets[partKey].lineCoords.push(ent.vertices[i + 1].x, ent.vertices[i + 1].y, ent.vertices[i + 1].z || 0);
+              partBuckets[partKey].lineCoords.push(ent.vertices[i].x, ent.vertices[i].y, ent.vertices[i].z || 0, ent.vertices[i + 1].x, ent.vertices[i + 1].y, ent.vertices[i + 1].z || 0);
             }
           }
         }
@@ -1513,9 +829,7 @@ function loadDxfBuffer(textData, fileName) {
         }
       });
 
-      if (loadedCount === 0) {
-        throw new Error('DXF did not contain 3D Face or Frame geometry.');
-      }
+      if (loadedCount === 0) throw new Error('DXF did not contain 3D Face or Frame geometry.');
 
       calibrateModelView();
       applyCurrentProfileToMeshes();
@@ -1537,7 +851,7 @@ function loadDxfBuffer(textData, fileName) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// STEP & IGES HIGH-PRECISION LOADER (FIXED TYPED ARRAY & VTS)
+// STEP & IGES LOADER
 // ═══════════════════════════════════════════════════════════
 async function loadStepOrIgesBuffer(buffer, fileName) {
   if (!occtReady || !occtEngine) throw new Error('CAD Module initializing. Please wait...');
@@ -1576,9 +890,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
         geom = geom.toNonIndexed();
       }
 
-      if (!geom.attributes.normal) {
-        geom.computeVertexNormals();
-      }
+      if (!geom.attributes.normal) geom.computeVertexNormals();
 
       let col = new THREE.Color(0x38bdf8);
       if (m.color && m.color.length >= 3) {
@@ -1608,9 +920,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
       meshList.push(mesh);
     });
 
-    if (meshList.length === 0) {
-      throw new Error('No renderable solid bodies found in this CAD file.');
-    }
+    if (meshList.length === 0) throw new Error('No renderable solid bodies found in this CAD file.');
 
     calibrateModelView();
     applyCurrentProfileToMeshes();
@@ -1631,7 +941,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// RHINO 3DM LOADER (PROMPTS FOR CADMATIC COG EXCEL)
+// RHINO 3DM LOADER
 // ═══════════════════════════════════════════════════════════
 function loadRhinoDoc(doc, originalFileName) {
   try {
@@ -1772,7 +1082,6 @@ function loadRhinoDoc(doc, originalFileName) {
       }, 200);
     }
   } catch (err) {
-    console.error('Rendering failed:', err);
     hideLoader();
     alert('Render error:\n' + err.message);
   }
@@ -1839,9 +1148,7 @@ function setNavigationMode(mode) {
 
   if (mode === 'orbit') {
     controls.rotateSpeed = 0.65;
-    if (!modelBBox.isEmpty()) {
-      controls.target.copy(modelBBox.getCenter(new THREE.Vector3()));
-    }
+    if (!modelBBox.isEmpty()) controls.target.copy(modelBBox.getCenter(new THREE.Vector3()));
     if (btnNav) {
       btnNav.innerText = 'ORBIT';
       btnNav.classList.remove('active-freeze', 'active-xray');
@@ -1922,22 +1229,10 @@ function setCameraView(preset) {
 function createScreenSpacePin(worldPos, colorHex = 0x0284c7) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute([worldPos.x, worldPos.y, worldPos.z], 3));
-  
-  const mat = new THREE.PointsMaterial({
-    color: colorHex,
-    size: 9,
-    sizeAttenuation: false,
-    depthTest: false
-  });
+  const mat = new THREE.PointsMaterial({ color: colorHex, size: 9, sizeAttenuation: false, depthTest: false });
   const point = new THREE.Points(geom, mat);
   pointMarkersGroup.add(point);
   return point;
-}
-
-function clearAllPins() {
-  while (pointMarkersGroup.children.length > 0) {
-    pointMarkersGroup.remove(pointMarkersGroup.children[0]);
-  }
 }
 
 function findMagneticSnapPoint(screenX, screenY) {
@@ -1954,17 +1249,16 @@ function findMagneticSnapPoint(screenX, screenY) {
   if (hits.length === 0) return null;
 
   const hit = hits[0];
+  const hitFaceNormal = (hit.face && hit.object)
+    ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
+    : null;
+
   const geom = hit.object.geometry;
   const posAttr = geom.attributes.position;
 
-  const vA = new THREE.Vector3(), vB = new THREE.Vector3();
-  const vScreen = new THREE.Vector3();
-
-  let closestCorner = null;
-  let minCornerDist = 32;
-
-  let closestEdgePt = null;
-  let minEdgeDist = 24;
+  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vScreen = new THREE.Vector3();
+  let closestCorner = null, minCornerDist = 32;
+  let closestEdgePt = null, minEdgeDist = 24;
 
   const checkVertex = (idx) => {
     vA.fromBufferAttribute(posAttr, idx).applyMatrix4(hit.object.matrixWorld);
@@ -2003,22 +1297,20 @@ function findMagneticSnapPoint(screenX, screenY) {
     checkEdge(a, b); checkEdge(b, c); checkEdge(c, a);
   } else {
     const count = Math.min(posAttr.count, 300);
-    for (let i = 0; i < count; i++) {
-      checkVertex(i);
-    }
+    for (let i = 0; i < count; i++) checkVertex(i);
   }
 
   if (closestCorner) {
-    return { point: closestCorner, object: hit.object, snapType: 'corner', isCorner: true };
+    return { point: closestCorner, object: hit.object, faceNormal: hitFaceNormal, snapType: 'corner', isCorner: true };
   } else if (closestEdgePt) {
-    return { point: closestEdgePt, object: hit.object, snapType: 'edge', isCorner: false };
+    return { point: closestEdgePt, object: hit.object, faceNormal: hitFaceNormal, snapType: 'edge', isCorner: false };
   }
 
-  return { point: hit.point, object: hit.object, snapType: 'surface', isCorner: false };
+  return { point: hit.point, object: hit.object, faceNormal: hitFaceNormal, snapType: 'surface', isCorner: false };
 }
 
 // ═══════════════════════════════════════════════════════════
-// MAGNIFIER LOUPE ENGINE (AUTO OSNAP POP-UP)
+// MAGNIFIER LOUPE ENGINE
 // ═══════════════════════════════════════════════════════════
 function requestLoupeUpdate() {
   if (loupePendingUpdate) return;
@@ -2036,7 +1328,6 @@ function renderLoupe(screenX, screenY) {
   if (!loupeEl || !loupeCanvas) return;
 
   const loupeCtx = loupeCanvas.getContext('2d');
-
   loupeEl.style.left = `${screenX}px`;
   loupeEl.style.top = `${Math.max(screenY - 120, 80)}px`;
   loupeEl.style.display = 'block';
@@ -2052,12 +1343,7 @@ function renderLoupe(screenX, screenY) {
 
     loupeCtx.clearRect(0, 0, 140, 140);
     try {
-      loupeCtx.drawImage(
-        renderer.domElement,
-        Math.max(0, srcX), Math.max(0, srcY), 140, 140,
-        0, 0, 140, 140
-      );
-
+      loupeCtx.drawImage(renderer.domElement, Math.max(0, srcX), Math.max(0, srcY), 140, 140, 0, 0, 140, 140);
       loupeCtx.save();
       loupeCtx.translate(70, 70);
       if (snap.snapType === 'corner') {
@@ -2080,6 +1366,10 @@ function renderLoupe(screenX, screenY) {
 }
 
 function hideLoupe() {
+  if (loupeHoldTimer) {
+    clearTimeout(loupeHoldTimer);
+    loupeHoldTimer = null;
+  }
   isInspectingLoupe = false;
   const loupeEl = document.getElementById('magnifier-loupe');
   if (loupeEl) loupeEl.style.display = 'none';
@@ -2095,9 +1385,7 @@ function populateColorPalette() {
   const uniqueColors = new Set();
 
   meshList.forEach(m => {
-    if (m.material && m.material.color) {
-      uniqueColors.add(m.material.color.getHex());
-    }
+    if (m.material && m.material.color) uniqueColors.add(m.material.color.getHex());
   });
 
   uniqueColors.forEach(hex => {
@@ -2119,46 +1407,26 @@ function setupColorPaletteEvents() {
     toggleBtn.addEventListener('click', () => drawer.classList.toggle('expanded'));
   }
 
-  // Inject Auto-Color ON/OFF button right below the color dots inside #color-palette-drawer
   if (drawer && !document.getElementById('btn-auto-color-toggle')) {
     const styleEl = document.createElement('style');
     styleEl.textContent = `
       #color-palette-drawer:not(.expanded) #btn-auto-color-toggle { display: none !important; }
       #color-palette-drawer.expanded #btn-auto-color-toggle {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        width: 100%;
-        margin-top: 6px;
-        padding: 6px 10px;
-        border-radius: 8px;
-        border: 1px solid rgba(148, 163, 184, 0.35);
-        background: rgba(15, 23, 42, 0.88);
-        color: #cbd5e1;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.3px;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: all 0.2s ease;
+        display: flex; align-items: center; justify-content: center; gap: 6px;
+        width: 100%; margin-top: 6px; padding: 6px 10px; border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.35); background: rgba(15, 23, 42, 0.88);
+        color: #cbd5e1; font-size: 11px; font-weight: 700; letter-spacing: 0.3px;
+        cursor: pointer; white-space: nowrap; transition: all 0.2s ease;
       }
       #color-palette-drawer.expanded #btn-auto-color-toggle .ac-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: #64748b;
-        display: inline-block;
+        width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block;
       }
       #color-palette-drawer.expanded #btn-auto-color-toggle.is-on {
-        background: linear-gradient(135deg, #0284c7, #0ea5e9);
-        color: #ffffff;
-        border-color: #38bdf8;
-        box-shadow: 0 2px 8px rgba(2, 132, 199, 0.45);
+        background: linear-gradient(135deg, #0284c7, #0ea5e9); color: #ffffff;
+        border-color: #38bdf8; box-shadow: 0 2px 8px rgba(2, 132, 199, 0.45);
       }
       #color-palette-drawer.expanded #btn-auto-color-toggle.is-on .ac-dot {
-        background: #4ade80;
-        box-shadow: 0 0 6px #4ade80;
+        background: #4ade80; box-shadow: 0 0 6px #4ade80;
       }
     `;
     document.head.appendChild(styleEl);
@@ -2193,9 +1461,7 @@ function setupColorPaletteEvents() {
         if (m.material && m.material.color && m.material.color.getHex() === selectedColorDotHex) {
           m.material.color.setHex(targetHex);
           m.material.needsUpdate = true;
-          if (!isAutoColorEnabled) {
-            m.userData.trueOriginalColor = targetHex;
-          }
+          if (!isAutoColorEnabled) m.userData.trueOriginalColor = targetHex;
         }
       });
 
@@ -2206,9 +1472,7 @@ function setupColorPaletteEvents() {
         try {
           const buf = encodeModelToBinaryVTS();
           if (buf) await saveModelToStorage(currentLoadedFileName, buf);
-        } catch (err) {
-          console.warn('Auto-save color state failed:', err);
-        }
+        } catch (err) {}
       }
     });
   });
@@ -2226,22 +1490,16 @@ function applyQualityProfile(profile) {
 
   if (profile === 'PRO') {
     if (btnQuality) { btnQuality.innerText = 'PRO'; btnQuality.className = 'btn-quality mode-pro'; }
-    if (proBadge) { proBadge.innerText = 'PRO'; proBadge.style.background = 'linear-gradient(135deg, #0284c7, #0369a1)'; }
+    if (proBadge) { proBadge.innerText = `PRO ${APP_VERSION}`; proBadge.style.background = 'linear-gradient(135deg, #0284c7, #0369a1)'; }
     document.body.classList.remove('lite-mode');
-
     if (renderer) renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    edgeLinesList.forEach(line => line.visible = true);
   } else {
     if (btnQuality) { btnQuality.innerText = 'LITE'; btnQuality.className = 'btn-quality mode-lite'; }
-    if (proBadge) { proBadge.innerText = 'LITE'; proBadge.style.background = '#64748b'; }
+    if (proBadge) { proBadge.innerText = `LITE ${APP_VERSION}`; proBadge.style.background = '#64748b'; }
     document.body.classList.add('lite-mode');
-
     if (renderer) renderer.setPixelRatio(1.0);
-    edgeLinesList.forEach(line => line.visible = false);
-
-    if (!['view', 'coords', 'measure'].includes(currentMode)) {
-      switchMode('view');
-    }
+    if (sharedEdgeMaterial) sharedEdgeMaterial.visible = false;
+    if (!['view', 'coords', 'measure'].includes(currentMode)) switchMode('view');
   }
 }
 
@@ -2265,8 +1523,51 @@ function applyCurrentProfileToMeshes() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 9. COMPLETE MEASUREMENT & CALIPER LOGIC
+// 9. COMPLETE MEASUREMENT & CALIPER LOGIC + ORBIT LOCK TOGGLE
 // ═══════════════════════════════════════════════════════════
+function setupMeasurementLockButtons() {
+  ['measure-panel', 'coords-panel', 'girth-panel', 'angle-panel'].forEach(panelId => {
+    const panel = document.getElementById(panelId);
+    if (!panel || panel.querySelector('.btn-tool-orbit-lock')) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-tool-orbit-lock';
+    btn.style.cssText = 'margin-left:6px; padding:4px 9px; border-radius:6px; border:1px solid rgba(148,163,184,0.4); background:rgba(15,23,42,0.85); color:#e2e8f0; font-size:11px; font-weight:700; cursor:pointer;';
+    btn.innerText = '🔓 Move';
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      isFrozen = !isFrozen;
+      updateControlsLockState();
+      syncAllLockButtonsUI();
+    });
+
+    const clearBtn = panel.querySelector('button');
+    if (clearBtn && clearBtn.parentNode) {
+      clearBtn.insertAdjacentElement('afterend', btn);
+    } else {
+      panel.appendChild(btn);
+    }
+  });
+}
+
+function syncAllLockButtonsUI() {
+  document.querySelectorAll('.btn-tool-orbit-lock').forEach(btn => {
+    if (isFrozen) {
+      btn.innerText = '🔒 Locked';
+      btn.style.background = '#dc2626';
+      btn.style.borderColor = '#f87171';
+      btn.style.color = '#ffffff';
+    } else {
+      btn.innerText = '🔓 Move';
+      btn.style.background = 'rgba(15,23,42,0.85)';
+      btn.style.borderColor = 'rgba(148,163,184,0.4)';
+      btn.style.color = '#e2e8f0';
+    }
+  });
+}
+
 function registerMeasurementPoint(worldPt) {
   if (measurePoints.length >= 2) clearMeasurements();
   measurePoints.push(worldPt);
@@ -2312,7 +1613,6 @@ function clearMeasurements() {
 function registerCoordinatePoint(worldPt) {
   clearCoordinatePoint();
   coordMarker = createScreenSpacePin(worldPt, 0x059669);
-
   document.getElementById('inp-coord-x').value = worldPt.x.toFixed(1);
   document.getElementById('inp-coord-y').value = worldPt.y.toFixed(1);
   document.getElementById('inp-coord-z').value = worldPt.z.toFixed(1);
@@ -2337,86 +1637,41 @@ function jumpToInputCoordinates() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 10. GIRTH & ANGLE FINDER
+// 10. GIRTH (DELEGATED TO vts-core.js) & ANGLE FINDER
 // ═══════════════════════════════════════════════════════════
-function registerGirthPoint(worldPt, meshObj) {
+function registerGirthPoint(worldPt, meshObj, faceNormal = null) {
   if (girthPoints.length >= 2) clearGirthMeasurement();
-  girthPoints.push({ pt: worldPt, mesh: meshObj });
+  girthPoints.push({
+    pt: worldPt.clone(),
+    mesh: meshObj,
+    faceNormal: faceNormal ? faceNormal.clone() : null
+  });
 
   const pin = createScreenSpacePin(worldPt, 0xd97706);
   girthMarkers.push(pin);
 
   if (girthPoints.length === 2) {
-    calculateSmoothSurfaceGirth();
+    const res = getVtsCore().computeSectionGirth({
+      p1: girthPoints[0].pt,
+      p2: girthPoints[1].pt,
+      mesh1: girthPoints[0].mesh,
+      mesh2: girthPoints[1].mesh,
+      n1: girthPoints[0].faceNormal,
+      n2: girthPoints[1].faceNormal,
+      camera,
+      modelBBox
+    });
+
+    document.getElementById('val-girth-chord').innerText = res.chordDist.toFixed(1) + ' mm';
+
+    const gGeom = new THREE.BufferGeometry().setFromPoints(res.pathPoints);
+    const gMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3, depthTest: false });
+    girthLine = new THREE.Line(gGeom, gMat);
+    scene.add(girthLine);
+
+    document.getElementById('val-girth-arc').innerText =
+      res.finalArc.toFixed(1) + (res.isFallback ? ' mm (Approx)' : ' mm');
   }
-}
-
-function calculateSmoothSurfaceGirth() {
-  const p1 = girthPoints[0].pt;
-  const p2 = girthPoints[1].pt;
-  const mesh = girthPoints[1].mesh;
-
-  const chordDist = p1.distanceTo(p2);
-  document.getElementById('val-girth-chord').innerText = chordDist.toFixed(1) + ' mm';
-
-  const geom = mesh.geometry;
-  const pos = geom.attributes.position;
-  const vertexCount = pos.count;
-
-  const worldVerts = new Float32Array(vertexCount * 3);
-  const v = new THREE.Vector3();
-  for (let i = 0; i < vertexCount; i++) {
-    v.fromBufferAttribute(pos, i);
-    v.applyMatrix4(mesh.matrixWorld);
-    worldVerts[i * 3] = v.x;
-    worldVerts[i * 3 + 1] = v.y;
-    worldVerts[i * 3 + 2] = v.z;
-  }
-
-  const chordDir = new THREE.Vector3().subVectors(p2, p1).normalize();
-  const numSamples = 20;
-  const sampledRidge = [p1.clone()];
-
-  for (let s = 1; s < numSamples; s++) {
-    const t = s / numSamples;
-    const targetPt = new THREE.Vector3().lerpVectors(p1, p2, t);
-    let bestDistSq = Infinity, bestPt = targetPt;
-
-    for (let i = 0; i < vertexCount; i++) {
-      const dx = worldVerts[i * 3] - targetPt.x;
-      const dy = worldVerts[i * 3 + 1] - targetPt.y;
-      const dz = worldVerts[i * 3 + 2] - targetPt.z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < bestDistSq) {
-        bestDistSq = d2;
-        bestPt = new THREE.Vector3(worldVerts[i * 3], worldVerts[i * 3 + 1], worldVerts[i * 3 + 2]);
-      }
-    }
-
-    const projVec = new THREE.Vector3().subVectors(bestPt, p1);
-    const dot = projVec.dot(chordDir);
-    const projected = new THREE.Vector3().copy(p1).addScaledVector(chordDir, dot);
-    const bulgeOffset = new THREE.Vector3().subVectors(bestPt, projected);
-
-    sampledRidge.push(new THREE.Vector3().lerpVectors(p1, p2, t).add(bulgeOffset));
-  }
-  sampledRidge.push(p2.clone());
-
-  const smoothCurve = new THREE.CatmullRomCurve3(sampledRidge, false, 'centripetal', 0.5);
-  const curvePoints = smoothCurve.getPoints(50);
-
-  let totalGirth = 0;
-  for (let i = 0; i < curvePoints.length - 1; i++) {
-    totalGirth += curvePoints[i].distanceTo(curvePoints[i + 1]);
-  }
-  if (totalGirth < chordDist) totalGirth = chordDist;
-
-  const gGeom = new THREE.BufferGeometry().setFromPoints(curvePoints);
-  const gMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3, depthTest: false });
-  girthLine = new THREE.Line(gGeom, gMat);
-  scene.add(girthLine);
-
-  document.getElementById('val-girth-arc').innerText = totalGirth.toFixed(1) + ' mm';
 }
 
 function clearGirthMeasurement() {
@@ -2461,29 +1716,87 @@ function clearAngleMeasurement() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 11. INSPECT (PART, PANEL, WEIGHT, DESCRIPTION ONLY) & SEARCH
+// 11. INSPECT (SINGLE-LINE L x B x T + COG THK + MULTI-SELECT TICK)
 // ═══════════════════════════════════════════════════════════
 const STEEL_DENSITY = 7.85e-6;
+
+function setupCompactInspectDimensions() {
+  const bxEl = document.getElementById('part-bx');
+  const byEl = document.getElementById('part-by');
+  const bzEl = document.getElementById('part-bz');
+  if (!bxEl || !byEl || !bzEl) return;
+
+  const rowX = bxEl.closest('div');
+  const rowY = byEl.closest('div');
+  const rowZ = bzEl.closest('div');
+  const parent = rowX && rowX.parentElement;
+
+  if (parent && rowX && rowY && rowZ && rowX !== rowY && rowY !== rowZ) {
+    if (parent.children.length === 3 && parent.id !== 'inspect-panel') {
+      parent.style.display = 'flex';
+      parent.style.alignItems = 'center';
+      parent.style.justifyContent = 'space-between';
+      parent.style.padding = '5px 8px';
+      parent.innerHTML = `
+        <span style="font-weight:700; font-size:11px; opacity:0.85;">L × B × T (X,Y,Z):</span>
+        <span id="part-lbt-val" style="font-weight:800; font-size:12px; color:#0284c7; font-family:monospace;">---</span>
+      `;
+    } else {
+      rowY.style.display = 'none';
+      rowZ.style.display = 'none';
+      rowX.style.display = 'flex';
+      rowX.style.alignItems = 'center';
+      rowX.style.justifyContent = 'space-between';
+      rowX.style.gridColumn = '1 / -1';
+      rowX.innerHTML = `
+        <span style="font-weight:700; font-size:11px; opacity:0.85;">L × B × T (X,Y,Z):</span>
+        <span id="part-lbt-val" style="font-weight:800; font-size:12px; color:#0284c7; font-family:monospace;">---</span>
+      `;
+    }
+  }
+}
+
+function fmtDimVal(v) {
+  return Number(v.toFixed(1)).toString();
+}
 
 function handleInspectClick(hit) {
   selectedObject = hit.object;
   meshList.forEach(m => {
-    if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
+    if (m.material && m.material.emissive) {
+      if (selectedPartsSet.has(m)) m.material.emissive.setHex(0x1d4ed8);
+      else m.material.emissive.setHex(0x000000);
+    }
   });
-  if (selectedObject.material && selectedObject.material.emissive) selectedObject.material.emissive.setHex(0x38bdf8);
+  if (selectedObject.material && selectedObject.material.emissive) {
+    selectedObject.material.emissive.setHex(0x38bdf8);
+  }
 
   selectedObject.geometry.computeBoundingBox();
   selectedLocalBox = selectedObject.geometry.boundingBox;
   const size = new THREE.Vector3();
   selectedLocalBox.getSize(size);
 
-  document.getElementById('part-bx').innerText = size.x.toFixed(1);
-  document.getElementById('part-by').innerText = size.y.toFixed(1);
-  document.getElementById('part-bz').innerText = size.z.toFixed(1);
-
   const sortedDims = [size.x, size.y, size.z].sort((a, b) => b - a);
-  const L = sortedDims[0], B = sortedDims[1], T = Math.max(sortedDims[2], 0.5);
-  const weightKg = (L * B * T * 0.7) * STEEL_DENSITY;
+  const L = sortedDims[0];
+  const B = sortedDims[1];
+  const cogThkNum = parseFloat(selectedObject.userData.cogThickness);
+  const T = (!isNaN(cogThkNum) && cogThkNum > 0) ? cogThkNum : sortedDims[2];
+
+  const lbtEl = document.getElementById('part-lbt-val');
+  if (lbtEl) {
+    lbtEl.innerText = `${fmtDimVal(L)} × ${fmtDimVal(B)} × ${fmtDimVal(T)} mm`;
+  } else {
+    const bx = document.getElementById('part-bx');
+    const by = document.getElementById('part-by');
+    const bz = document.getElementById('part-bz');
+    if (bx) bx.innerText = fmtDimVal(L);
+    if (by) by.innerText = fmtDimVal(B);
+    if (bz) bz.innerText = fmtDimVal(T);
+  }
+
+  const calcT = Math.max(T, 0.5);
+  const weightKg = (L * B * calcT * 0.7) * STEEL_DENSITY;
   const fallbackWeight = (weightKg < 1) ? (weightKg * 1000).toFixed(0) + ' g' : (weightKg < 1000) ? weightKg.toFixed(2) + ' KG' : (weightKg / 1000).toFixed(3) + ' T';
 
   document.getElementById('meta-part-name').innerText = selectedObject.userData.name || 'Ship Part';
@@ -2498,16 +1811,55 @@ function clearInspectSelection() {
   clearDimensionHelper();
 
   meshList.forEach(m => {
-    if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
+    if (m.material && m.material.emissive) {
+      m.material.emissive.setHex(selectedPartsSet.has(m) ? 0x1d4ed8 : 0x000000);
+    }
   });
 
   document.getElementById('meta-part-name').innerText = '---';
   document.getElementById('meta-part-layer').innerText = '---';
   document.getElementById('meta-part-weight').innerText = '---';
   document.getElementById('meta-part-perim').innerText = '---';
-  document.getElementById('part-bx').innerText = '0.0';
-  document.getElementById('part-by').innerText = '0.0';
-  document.getElementById('part-bz').innerText = '0.0';
+  const lbtEl = document.getElementById('part-lbt-val');
+  if (lbtEl) lbtEl.innerText = '---';
+}
+
+function applyMultiSelectionVisibility(latestMesh = null) {
+  if (selectedPartsSet.size === 0) {
+    meshList.forEach(m => {
+      m.visible = true;
+      if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
+    });
+    clearInspectSelection();
+    return;
+  }
+
+  const combinedBox = new THREE.Box3();
+  meshList.forEach(m => {
+    const isPicked = selectedPartsSet.has(m);
+    m.visible = isPicked;
+    if (m.material && m.material.emissive) {
+      m.material.emissive.setHex(isPicked ? 0x1d4ed8 : 0x000000);
+    }
+    if (isPicked) combinedBox.expandByObject(m);
+  });
+
+  if (latestMesh && selectedPartsSet.has(latestMesh)) {
+    handleInspectClick({ object: latestMesh });
+  }
+
+  if (!combinedBox.isEmpty()) {
+    const center = combinedBox.getCenter(new THREE.Vector3());
+    const size = combinedBox.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 250);
+    const dist = maxDim * 2.2;
+
+    controls.target.copy(center);
+    camera.up.set(0, 0, 1);
+    camera.position.set(center.x + dist * 0.85, center.y - dist * 0.85, center.z + dist * 0.75);
+    camera.lookAt(center);
+    controls.update();
+  }
 }
 
 function isolateAndZoomToPart(targetMesh) {
@@ -2541,20 +1893,35 @@ function setupInspectSearch() {
   const clearBtn = document.getElementById('btn-clear-search');
   if (!searchInp || !resultsBox) return;
 
-  searchInp.addEventListener('input', () => {
+  function renderSearchList() {
     const q = searchInp.value.trim().toLowerCase();
-    if (!q) {
+    if (!q && selectedPartsSet.size === 0) {
       resultsBox.style.display = 'none';
       resultsBox.innerHTML = '';
       return;
     }
 
-    const matches = meshList.filter(m => {
-      const n = (m.userData.name || '').toLowerCase();
-      const d = (m.userData.cogDesc || '').toLowerCase();
-      const l = (m.userData.layerName || '').toLowerCase();
-      return n.includes(q) || d.includes(q) || l.includes(q);
-    }).slice(0, 25);
+    let matches;
+    if (!q) {
+      matches = Array.from(selectedPartsSet);
+    } else {
+      const tickedArr = Array.from(selectedPartsSet);
+      const queryMatches = meshList.filter(m => {
+        const n = (m.userData.name || '').toLowerCase();
+        const d = (m.userData.cogDesc || '').toLowerCase();
+        const l = (m.userData.layerName || '').toLowerCase();
+        return n.includes(q) || d.includes(q) || l.includes(q);
+      });
+      const seen = new Set();
+      matches = [];
+      [...tickedArr, ...queryMatches].forEach(m => {
+        if (!seen.has(m)) {
+          seen.add(m);
+          matches.push(m);
+        }
+      });
+      matches = matches.slice(0, 40);
+    }
 
     if (matches.length === 0) {
       resultsBox.innerHTML = '<div class="search-res-item"><div class="search-res-sub">No matching part or description found</div></div>';
@@ -2563,33 +1930,96 @@ function setupInspectSearch() {
     }
 
     resultsBox.innerHTML = '';
+
+    // Header bar when 1 or more parts are ticked
+    if (selectedPartsSet.size > 0) {
+      const bar = document.createElement('div');
+      bar.style.cssText = 'display:flex; align-items:center; justify-content:space-between; padding:6px 10px; background:rgba(2,132,199,0.16); border-bottom:1px solid rgba(148,163,184,0.25); font-size:11px; font-weight:700; position:sticky; top:0; z-index:2;';
+      bar.innerHTML = `
+        <span style="color:#0284c7;">✓ ${selectedPartsSet.size} Part(s) Selected</span>
+        <button type="button" id="btn-clear-ticks" style="padding:2px 8px; border-radius:4px; border:1px solid #ef4444; background:#ef4444; color:#fff; font-size:10px; font-weight:700; cursor:pointer;">Clear Ticks</button>
+      `;
+      bar.querySelector('#btn-clear-ticks').addEventListener('click', (e) => {
+        e.stopPropagation();
+        selectedPartsSet.clear();
+        applyMultiSelectionVisibility();
+        renderSearchList();
+      });
+      resultsBox.appendChild(bar);
+    }
+
     matches.forEach(m => {
       const div = document.createElement('div');
       div.className = 'search-res-item';
+      div.style.cssText = 'display:flex; align-items:center; gap:9px; padding:7px 10px;';
+
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = selectedPartsSet.has(m);
+      chk.style.cssText = 'width:16px; height:16px; accent-color:#0284c7; cursor:pointer; flex-shrink:0;';
+
+      chk.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+
+      chk.addEventListener('change', (e) => {
+        e.stopPropagation();
+        if (chk.checked) {
+          selectedPartsSet.add(m);
+          applyMultiSelectionVisibility(m);
+        } else {
+          selectedPartsSet.delete(m);
+          const nextMesh = selectedPartsSet.size > 0 ? Array.from(selectedPartsSet).pop() : null;
+          applyMultiSelectionVisibility(nextMesh);
+        }
+        renderSearchList();
+      });
+
+      const infoWrap = document.createElement('div');
+      infoWrap.style.cssText = 'flex:1; min-width:0; cursor:pointer;';
+
       const titleText = m.userData.cogDesc
         ? `${m.userData.name} — ${m.userData.cogDesc}`
         : (m.userData.name || 'Part');
       const subText = `Panel: ${m.userData.layerName || 'Default'}${m.userData.cogWeight ? ' • Weight: ' + m.userData.cogWeight : ''}`;
 
-      div.innerHTML = `
+      infoWrap.innerHTML = `
         <div class="search-res-main">${titleText}</div>
         <div class="search-res-sub">${subText}</div>
       `;
-      div.addEventListener('click', () => {
-        searchInp.value = titleText;
-        resultsBox.style.display = 'none';
-        isolateAndZoomToPart(m);
+
+      infoWrap.addEventListener('click', () => {
+        if (selectedPartsSet.size > 0) {
+          chk.checked = !chk.checked;
+          chk.dispatchEvent(new Event('change'));
+        } else {
+          searchInp.value = titleText;
+          resultsBox.style.display = 'none';
+          isolateAndZoomToPart(m);
+        }
       });
+
+      div.appendChild(chk);
+      div.appendChild(infoWrap);
       resultsBox.appendChild(div);
     });
+
     resultsBox.style.display = 'block';
-  });
+  }
+
+  searchInp.addEventListener('input', renderSearchList);
+  searchInp.addEventListener('focus', renderSearchList);
 
   if (clearBtn) {
     clearBtn.addEventListener('click', () => {
       searchInp.value = '';
+      selectedPartsSet.clear();
       resultsBox.style.display = 'none';
-      meshList.forEach(m => m.visible = true);
+      meshList.forEach(m => {
+        m.visible = true;
+        if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
+      });
+      clearInspectSelection();
       updateControlsLockState();
     });
   }
@@ -2675,9 +2105,7 @@ function setupSectionCutControls() {
   }
 
   if (resetCutBtn) {
-    resetCutBtn.addEventListener('click', () => {
-      resetAllClippingPlanes();
-    });
+    resetCutBtn.addEventListener('click', () => resetAllClippingPlanes());
   }
 }
 
@@ -2717,7 +2145,6 @@ function setCutToExactCoordinate(exactCoord) {
   const clamped = Math.max(minVal, Math.min(maxVal, exactCoord));
   const percent = ((clamped - minVal) / Math.max(maxVal - minVal, 0.0001)) * 100;
   document.getElementById('cut-slider').value = percent;
-  
   updateClipPlane();
 }
 
@@ -2802,7 +2229,8 @@ async function showRecentModal() {
       setTimeout(() => {
         try {
           const u8 = new Uint8Array(item.buffer);
-          if (VTS_SECURITY_CORE.isVTSBuffer(u8)) {
+          const vts = getVtsCore();
+          if (vts.isVTSBuffer(u8)) {
             loadBinaryVTSBuffer(item.buffer);
           } else if (rhinoReady && rhinoModule) {
             const doc = rhinoModule.File3dm.fromByteArray(u8);
@@ -2828,18 +2256,11 @@ async function showRecentModal() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 14. SELECTIVE ORBIT LOCK, LOUPE TOUCH & EVENT DISPATCHER
+// 14. MODEL MOVEMENT ENABLED IN ALL TABS + PRECISION LOUPE
 // ═══════════════════════════════════════════════════════════
 function updateControlsLockState() {
-  if (isFrozen) {
-    controls.enabled = false;
-    return;
-  }
-  if (['view', 'section', 'inspect'].includes(currentMode)) {
-    controls.enabled = true;
-  } else {
-    controls.enabled = false;
-  }
+  if (!controls) return;
+  controls.enabled = !isFrozen;
 }
 
 function switchMode(newMode) {
@@ -2852,18 +2273,13 @@ function switchMode(newMode) {
   });
 
   const activeBtn = document.getElementById(`mode-${newMode}`);
-  if (activeBtn) {
-    activeBtn.className = `mode-btn active-${newMode}`;
-  }
+  if (activeBtn) activeBtn.className = `mode-btn active-${newMode}`;
 
   document.querySelectorAll('.panel-bottom').forEach(p => p.style.display = 'none');
   const activePanel = document.getElementById(`${newMode}-panel`);
-  if (activePanel) {
-    activePanel.style.display = 'block';
-  }
+  if (activePanel) activePanel.style.display = 'block';
 
   updateControlsLockState();
-
   if (snapCursorEl) snapCursorEl.style.display = 'none';
 }
 
@@ -2881,7 +2297,6 @@ function setupEvents() {
     }
   });
 
-  // Side Switch: Cycle ORBIT -> PIVOT -> LOOK
   const btnNavSwitch = document.getElementById('btn-freeze-orbit');
   if (btnNavSwitch) {
     btnNavSwitch.innerText = 'ORBIT';
@@ -2944,24 +2359,40 @@ function setupEvents() {
     });
   }
 
+  // Allow free model rotation/pan on drag; hold 260ms or lock orbit for magnifier loupe
   dom.addEventListener('pointerdown', (e) => {
     pointerDownPos = { x: e.clientX, y: e.clientY, time: performance.now() };
+    lastLoupePointer.x = e.clientX;
+    lastLoupePointer.y = e.clientY;
 
     const isToolMode = ['measure', 'coords', 'angle', 'girth'].includes(currentMode);
     const isPrimary = (e.button === 0 || e.pointerType === 'touch' || e.button === undefined);
 
     if (isToolMode && isPrimary) {
-      controls.enabled = false;
-      isInspectingLoupe = true;
-      lastLoupePointer.x = e.clientX;
-      lastLoupePointer.y = e.clientY;
-      requestLoupeUpdate();
+      if (isFrozen) {
+        controls.enabled = false;
+        isInspectingLoupe = true;
+        requestLoupeUpdate();
+      } else {
+        controls.enabled = true;
+        loupeHoldTimer = setTimeout(() => {
+          controls.enabled = false;
+          isInspectingLoupe = true;
+          requestLoupeUpdate();
+        }, 260);
+      }
     } else {
       updateControlsLockState();
     }
   });
 
   dom.addEventListener('pointermove', (e) => {
+    const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+    if (!isInspectingLoupe && loupeHoldTimer && moveDist > 10) {
+      clearTimeout(loupeHoldTimer);
+      loupeHoldTimer = null;
+    }
+
     if (isInspectingLoupe) {
       lastLoupePointer.x = e.clientX;
       lastLoupePointer.y = e.clientY;
@@ -2986,39 +2417,39 @@ function setupEvents() {
   });
 
   dom.addEventListener('pointerup', (e) => {
-    const duration = performance.now() - pointerDownPos.time;
+    const wasLoupeActive = isInspectingLoupe;
     const dx = Math.abs(e.clientX - pointerDownPos.x);
     const dy = Math.abs(e.clientY - pointerDownPos.y);
     const isClickOrTap = (dx < 10 && dy < 10);
 
     let resolvedPoint = null;
     let resolvedMesh = null;
+    let resolvedNormal = null;
 
     if (activeSnappedPoint) {
       resolvedPoint = activeSnappedPoint.point;
       resolvedMesh = activeSnappedPoint.object;
+      resolvedNormal = activeSnappedPoint.faceNormal || null;
     } else {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
       if (snap) {
         resolvedPoint = snap.point;
         resolvedMesh = snap.object;
+        resolvedNormal = snap.faceNormal || null;
       }
     }
 
     if (['measure', 'coords', 'girth', 'angle'].includes(currentMode)) {
-      if (resolvedPoint && (isClickOrTap || duration > 250)) {
+      if (resolvedPoint && (isClickOrTap || wasLoupeActive)) {
         if (currentMode === 'measure') registerMeasurementPoint(resolvedPoint);
         else if (currentMode === 'coords') registerCoordinatePoint(resolvedPoint);
-        else if (currentMode === 'girth') registerGirthPoint(resolvedPoint, resolvedMesh);
+        else if (currentMode === 'girth') registerGirthPoint(resolvedPoint, resolvedMesh, resolvedNormal);
         else if (currentMode === 'angle') registerAnglePoint(resolvedPoint);
       }
     } else if (currentMode === 'inspect' && isClickOrTap) {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
-      if (snap) {
-        handleInspectClick(snap);
-      } else {
-        clearInspectSelection();
-      }
+      if (snap) handleInspectClick(snap);
+      else clearInspectSelection();
     } else if (currentMode === 'view' && navMode === 'pivot' && isClickOrTap) {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
       if (snap && snap.point) {
@@ -3100,19 +2531,19 @@ function setupEvents() {
   const btnUnhideAll = document.getElementById('btn-unhide-all');
   if (btnUnhideAll) {
     btnUnhideAll.addEventListener('click', () => {
-      meshList.forEach(m => m.visible = true);
+      selectedPartsSet.clear();
+      meshList.forEach(m => {
+        m.visible = true;
+        if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
+      });
       updateControlsLockState();
     });
   }
 
-  // ═══════════════════════════════════════════════════════════
-  // MODULAR BRIDGE: LAUNCH FORMING STUDIO WITHOUT WARNING BOX
-  // ═══════════════════════════════════════════════════════════
   if (formBtn) {
     formBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-
       if (selectedObject && selectedObject.geometry && window.openDirectFormingStudio) {
         window.openDirectFormingStudio(selectedObject);
       } else {
@@ -3163,11 +2594,8 @@ function handleFileSelect(evt) {
   if (fileName.endsWith('.dxf') || fileName.endsWith('.3dxf') || fileName.endsWith('.3dd')) {
     reader.onload = function(e) {
       try {
-        if (fileName.endsWith('.3dd')) {
-          load3ddBuffer(e.target.result, file.name);
-        } else {
-          loadDxfBuffer(e.target.result, file.name);
-        }
+        if (fileName.endsWith('.3dd')) load3ddBuffer(e.target.result, file.name);
+        else loadDxfBuffer(e.target.result, file.name);
       } catch (err) {
         alert('Error parsing CAD file:\n' + err.message);
       } finally {
@@ -3183,7 +2611,7 @@ function handleFileSelect(evt) {
           if (fileName.endsWith('.vts')) {
             loadBinaryVTSBuffer(buffer);
             const u8 = new Uint8Array(buffer);
-            if (VTS_SECURITY_CORE.isLegacyVTS1(u8)) {
+            if (getVtsCore().isLegacyVTS1(u8)) {
               const upgraded = encodeModelToBinaryVTS();
               if (upgraded) await saveModelToStorage(file.name, upgraded);
             } else {
@@ -3224,6 +2652,8 @@ window.addEventListener('DOMContentLoaded', async () => {
   initThree();
   initRhino();
   initOCCT();
+  setupCompactInspectDimensions();
+  setupMeasurementLockButtons();
   setupEvents();
   setupColorPaletteEvents();
   setupSectionCutControls();
@@ -3236,9 +2666,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   try {
     await initDB();
     const recents = await getAllRecentModels();
-    if (recents && recents.length > 0) {
-      showRecentModal();
-    }
+    if (recents && recents.length > 0) showRecentModal();
   } catch (e) {
     console.warn('DB initialization error:', e);
   }
