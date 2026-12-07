@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>VTS File Extractor (Private)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 16px;
+      max-width: 540px;
+      margin: 0 auto;
+    }
+    .header-card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+    .header-card h1 {
+      font-size: 16px;
+      color: #38bdf8;
+      margin-bottom: 4px;
+    }
+    .header-card p {
+      font-size: 12px;
+      color: #94a3b8;
+      line-height: 1.4;
+    }
+    .summary-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+      font-size: 12px;
+    }
+    .btn-all {
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-all:disabled { opacity: 0.4; cursor: not-allowed; }
+    .file-card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .file-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #f8fafc;
+      word-break: break-all;
+    }
+    .file-meta {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+    .btn-row {
+      display: flex;
+      gap: 8px;
+    }
+    .btn {
+      flex: 1;
+      padding: 9px 10px;
+      border: none;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+    .btn-download {
+      background: #059669;
+      color: #ffffff;
+    }
+    .btn-share {
+      background: #2563eb;
+      color: #ffffff;
+    }
+    .status-toast {
+      display: none;
+      background: #064e3b;
+      border: 1px solid #10b981;
+      color: #ecfdf5;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      margin-bottom: 12px;
+      line-height: 1.4;
+    }
+    .empty-box {
+      text-align: center;
+      padding: 36px 16px;
+      background: #1e293b;
+      border-radius: 12px;
+      border: 1px dashed #475569;
+      color: #94a3b8;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header-card">
+    <h1>📦 VTS Storage Extractor</h1>
+    <p>Extract saved <b>.vts</b> models from this device's Recent storage to share via WhatsApp or File Manager.</p>
+  </div>
+
+  <div id="status-toast" class="status-toast"></div>
+
+  <div class="summary-bar">
+    <span id="summary-text">Scanning local storage...</span>
+    <button id="btn-download-all" class="btn-all" disabled>⬇ Download All</button>
+  </div>
+
+  <div id="file-list"></div>
+
+  <script>
+    'use strict';
+
+    const DB_NAME = 'VTSoft_3DM_Storage';
+    const STORE_NAME = 'models';
+    let cachedModels = [];
+
+    function showToast(msg) {
+      const el = document.getElementById('status-toast');
+      el.innerHTML = msg;
+      el.style.display = 'block';
+    }
+
+    function getCleanArrayBuffer(rawBuf) {
+      if (!rawBuf) return null;
+      if (rawBuf instanceof ArrayBuffer) return rawBuf;
+      if (ArrayBuffer.isView(rawBuf)) {
+        return rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
+      }
+      return null;
+    }
+
+    function downloadVtsFile(item) {
+      const ab = getCleanArrayBuffer(item.buffer);
+      if (!ab) {
+        alert('File data is empty or corrupted.');
+        return;
+      }
+      const fileName = item.name.endsWith('.vts') ? item.name : (item.name + '.vts');
+      const blob = new Blob([ab], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(`✅ <b>${fileName}</b> saved to your <b>Downloads</b> folder.<br>Open <b>WhatsApp → Attach (📎) → Document</b> to send it.`);
+    }
+
+    async function shareVtsFile(item) {
+      const ab = getCleanArrayBuffer(item.buffer);
+      if (!ab) {
+        alert('File data is empty.');
+        return;
+      }
+      const fileName = item.name.endsWith('.vts') ? item.name : (item.name + '.vts');
+      const fileObj = new File([ab], fileName, { type: 'application/octet-stream' });
+
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [fileObj] })) {
+        try {
+          await navigator.share({
+            files: [fileObj],
+            title: fileName
+          });
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+
+      // Fallback if mobile browser restricts .vts in Web Share API
+      downloadVtsFile(item);
+    }
+
+    function loadStoredModels() {
+      const listEl = document.getElementById('file-list');
+      const summaryEl = document.getElementById('summary-text');
+      const btnAll = document.getElementById('btn-download-all');
+
+      const req = indexedDB.open(DB_NAME);
+
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: 'name' });
+        }
+      };
+
+      req.onsuccess = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          summaryEl.innerText = '0 files found';
+          listEl.innerHTML = '<div class="empty-box">No saved .vts models found on this browser/device.</div>';
+          return;
+        }
+
+        const tx = db.transaction([STORE_NAME], 'readonly');
+        const getAllReq = tx.objectStore(STORE_NAME).getAll();
+
+        getAllReq.onsuccess = () => {
+          cachedModels = (getAllReq.result || []).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          summaryEl.innerText = `${cachedModels.length} .vts file(s) stored`;
+
+          if (cachedModels.length === 0) {
+            listEl.innerHTML = '<div class="empty-box">No saved .vts models found.<br>Open a model in the main app first so it saves to Recent.</div>';
+            return;
+          }
+
+          btnAll.disabled = false;
+          listEl.innerHTML = '';
+
+          cachedModels.forEach((item) => {
+            const ab = getCleanArrayBuffer(item.buffer);
+            const sizeMb = ab ? (ab.byteLength / (1024 * 1024)).toFixed(2) + ' MB' : (item.size || '');
+            const dateStr = item.timestamp
+              ? new Date(item.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })
+              : '';
+
+            const card = document.createElement('div');
+            card.className = 'file-card';
+            card.innerHTML = `
+              <div>
+                <div class="file-title">${item.name}</div>
+                <div class="file-meta">${sizeMb} • ${dateStr}</div>
+              </div>
+              <div class="btn-row">
+                <button class="btn btn-download">⬇ Download .vts</button>
+                <button class="btn btn-share">📤 Share / WhatsApp</button>
+              </div>
+            `;
+
+            card.querySelector('.btn-download').addEventListener('click', () => downloadVtsFile(item));
+            card.querySelector('.btn-share').addEventListener('click', () => shareVtsFile(item));
+            listEl.appendChild(card);
+          });
+        };
+      };
+
+      req.onerror = () => {
+        summaryEl.innerText = 'Storage access error';
+        listEl.innerHTML = '<div class="empty-box">Unable to read browser storage.</div>';
+      };
+    }
+
+    document.getElementById('btn-download-all').addEventListener('click', () => {
+      cachedModels.forEach((item, idx) => {
+        setTimeout(() => downloadVtsFile(item), idx * 400);
+      });
+    });
+
+    window.addEventListener('DOMContentLoaded', loadStoredModels);
+  </script>
+</body>
+</html>
