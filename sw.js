@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v4.0.1';
+const CACHE_VERSION = 'v4.0.2';
 const CACHE_NAME = `csl-3d-viewer-${CACHE_VERSION}`;
 
 const ASSETS_TO_CACHE = [
@@ -59,6 +59,12 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (!event.request.url.startsWith('http')) return;
 
+  // export.html നേരിട്ട് നെറ്റിൽ നിന്ന് തുറക്കാൻ അനുവദിക്കുന്നു
+  const reqUrl = new URL(event.request.url);
+  if (reqUrl.pathname.endsWith('export.html') || reqUrl.pathname.endsWith('export-vts.html')) {
+    return;
+  }
+
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
@@ -68,8 +74,7 @@ self.addEventListener('fetch', (event) => {
       if (cached) return cached;
 
       // (B) റിലേറ്റീവ് ഫയൽ പാത്ത് ഫിക്സ്
-      const url = new URL(event.request.url);
-      const filename = './' + url.pathname.split('/').pop();
+      const filename = './' + reqUrl.pathname.split('/').pop();
       cached = await cache.match(filename, { ignoreSearch: true });
       if (cached) return cached;
 
