@@ -523,6 +523,7 @@ function clearModelScene() {
 
   while (modelRoot.children.length > 0) {
     const child = modelRoot.children[0];
+    if (child.userData) child.userData._sharpSnapCache = null;
     if (child.geometry) child.geometry.dispose();
     if (child.material) child.material.dispose();
     modelRoot.remove(child);
@@ -1276,7 +1277,7 @@ function setCameraView(preset) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 6. CRISP CIRCULAR PINS & INTELLIGENT OSNAP
+// 6. CRISP CIRCULAR PINS & TRUE SHARP-EDGE CAD OSNAP
 // ═══════════════════════════════════════════════════════════
 function getPinTexture() {
   if (_pinTexture) return _pinTexture;
@@ -1322,78 +1323,223 @@ function createScreenSpacePin(worldPos, colorHex = 0x0284c7) {
   return point;
 }
 
+// Extracts and caches ONLY true sharp feature edges (dihedral >= 28°) & sharp corners,
+// completely ignoring flat internal triangulation diagonals that cause false snaps.
+function getSharpSnapData(m) {
+  if (!m || !m.geometry) return null;
+  if (m.userData._sharpSnapCache) return m.userData._sharpSnapCache;
+
+  let edgeArray = null;
+  if (m.isLineSegments) {
+    const posAttr = m.geometry.attributes && m.geometry.attributes.position;
+    if (!posAttr || posAttr.count < 2) return null;
+    edgeArray = new Float32Array(posAttr.array);
+  } else if (m.isMesh) {
+    const eg = new THREE.EdgesGeometry(m.geometry, 28);
+    const posAttr = eg.attributes && eg.attributes.position;
+    if (posAttr && posAttr.count >= 2) {
+      edgeArray = new Float32Array(posAttr.array);
+    }
+    eg.dispose();
+  }
+
+  if (!edgeArray || edgeArray.length < 6) {
+    m.userData._sharpSnapCache = { edges: new Float32Array(0), corners: new Float32Array(0) };
+    return m.userData._sharpSnapCache;
+  }
+
+  const cornerMap = new Set();
+  const cornerList = [];
+  for (let i = 0; i < edgeArray.length; i += 3) {
+    const x = edgeArray[i], y = edgeArray[i + 1], z = edgeArray[i + 2];
+    const key = `${Math.round(x * 20)}_${Math.round(y * 20)}_${Math.round(z * 20)}`;
+    if (!cornerMap.has(key)) {
+      cornerMap.add(key);
+      cornerList.push(x, y, z);
+    }
+  }
+
+  m.userData._sharpSnapCache = {
+    edges: edgeArray,
+    corners: new Float32Array(cornerList)
+  };
+  return m.userData._sharpSnapCache;
+}
+
 function findMagneticSnapPoint(screenX, screenY) {
   const rect = renderer.domElement.getBoundingClientRect();
+  const relX = screenX - rect.left;
+  const relY = screenY - rect.top;
+
   const mouse = new THREE.Vector2(
-    ((screenX - rect.left) / rect.width) * 2 - 1,
-    -((screenY - rect.top) / rect.height) * 2 + 1
+    (relX / rect.width) * 2 - 1,
+    -(relY / rect.height) * 2 + 1
   );
   const raycaster = new THREE.Raycaster();
   raycaster.setFromCamera(mouse, camera);
+
   const visibleMeshes = meshList.filter(m => m.visible);
+  if (visibleMeshes.length === 0) return null;
+
   const hits = raycaster.intersectObjects(visibleMeshes, false);
+  const primaryHit = hits.length > 0 ? hits[0] : null;
+  const frontHitDist = primaryHit ? primaryHit.distance : Infinity;
 
-  if (hits.length === 0) return null;
+  // Gather front-facing candidate meshes (hit meshes + outer silhouette meshes near cursor ray)
+  const candidateMeshes = [];
+  const addedSet = new Set();
 
-  const hit = hits[0];
-  const hitFaceNormal = (hit.face && hit.object)
-    ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
-    : null;
-
-  const geom = hit.object.geometry;
-  const posAttr = geom.attributes.position;
-
-  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vScreen = new THREE.Vector3();
-  let closestCorner = null, minCornerDist = 32;
-  let closestEdgePt = null, minEdgeDist = 24;
-
-  const checkVertex = (idx) => {
-    vA.fromBufferAttribute(posAttr, idx).applyMatrix4(hit.object.matrixWorld);
-    vScreen.copy(vA).project(camera);
-    const sx = ((vScreen.x + 1) * rect.width) / 2;
-    const sy = ((-vScreen.y + 1) * rect.height) / 2;
-    const dist = Math.hypot(sx - screenX, sy - screenY);
-    if (dist < minCornerDist) {
-      minCornerDist = dist;
-      closestCorner = vA.clone();
+  for (let i = 0; i < hits.length && i < 6; i++) {
+    const obj = hits[i].object;
+    if (obj && !addedSet.has(obj) && hits[i].distance <= frontHitDist + 120) {
+      addedSet.add(obj);
+      candidateMeshes.push(obj);
     }
-  };
-
-  const checkEdge = (idx1, idx2) => {
-    vA.fromBufferAttribute(posAttr, idx1).applyMatrix4(hit.object.matrixWorld);
-    vB.fromBufferAttribute(posAttr, idx2).applyMatrix4(hit.object.matrixWorld);
-
-    const line = new THREE.Line3(vA, vB);
-    const closestOnLine = new THREE.Vector3();
-    line.closestPointToPoint(hit.point, true, closestOnLine);
-
-    vScreen.copy(closestOnLine).project(camera);
-    const sx = ((vScreen.x + 1) * rect.width) / 2;
-    const sy = ((-vScreen.y + 1) * rect.height) / 2;
-    const dist = Math.hypot(sx - screenX, sy - screenY);
-
-    if (dist < minEdgeDist) {
-      minEdgeDist = dist;
-      closestEdgePt = closestOnLine.clone();
-    }
-  };
-
-  if (hit.face) {
-    const a = hit.face.a, b = hit.face.b, c = hit.face.c;
-    checkVertex(a); checkVertex(b); checkVertex(c);
-    checkEdge(a, b); checkEdge(b, c); checkEdge(c, a);
-  } else {
-    const count = Math.min(posAttr.count, 300);
-    for (let i = 0; i < count; i++) checkVertex(i);
   }
 
-  if (closestCorner) {
-    return { point: closestCorner, object: hit.object, faceNormal: hitFaceNormal, snapType: 'corner', isCorner: true };
-  } else if (closestEdgePt) {
-    return { point: closestEdgePt, object: hit.object, faceNormal: hitFaceNormal, snapType: 'edge', isCorner: false };
+  // Also check meshes whose bounding sphere is near the ray (allows snapping to outer silhouette edges)
+  const worldSphere = new THREE.Sphere();
+  const modelSize = !modelBBox.isEmpty() ? modelBBox.getSize(new THREE.Vector3()).length() : 5000;
+  const rayMargin = Math.max(modelSize * 0.015, 25);
+
+  for (let i = 0; i < visibleMeshes.length; i++) {
+    const m = visibleMeshes[i];
+    if (addedSet.has(m) || !m.geometry) continue;
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    if (!m.geometry.boundingSphere) continue;
+    worldSphere.copy(m.geometry.boundingSphere).applyMatrix4(m.matrixWorld);
+    worldSphere.radius += rayMargin;
+    if (raycaster.ray.intersectsSphere(worldSphere)) {
+      addedSet.add(m);
+      candidateMeshes.push(m);
+    }
   }
 
-  return { point: hit.point, object: hit.object, faceNormal: hitFaceNormal, snapType: 'surface', isCorner: false };
+  const CORNER_MAX_PX = 20;
+  const EDGE_MAX_PX = 16;
+
+  let bestCornerScore = CORNER_MAX_PX;
+  let bestCornerPt = null;
+  let bestCornerObj = null;
+
+  let bestEdgeScore = EDGE_MAX_PX;
+  let bestEdgePt = null;
+  let bestEdgeObj = null;
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vProj = new THREE.Vector3();
+  const ptOnRay = new THREE.Vector3();
+  const ptOnSeg = new THREE.Vector3();
+
+  for (let mIdx = 0; mIdx < candidateMeshes.length; mIdx++) {
+    const m = candidateMeshes[mIdx];
+    const snapData = getSharpSnapData(m);
+    if (!snapData) continue;
+
+    m.updateMatrixWorld(true);
+    const matW = m.matrixWorld;
+    const isPrimaryObj = primaryHit && (m === primaryHit.object);
+
+    // 1. Evaluate True Sharp Corners
+    const corners = snapData.corners;
+    for (let i = 0; i < corners.length; i += 3) {
+      vA.set(corners[i], corners[i + 1], corners[i + 2]).applyMatrix4(matW);
+      const camDist = camera.position.distanceTo(vA);
+
+      // Ignore corners hidden well behind the front-most hit surface
+      if (isFinite(frontHitDist) && camDist > frontHitDist + 35) continue;
+
+      vProj.copy(vA).project(camera);
+      if (vProj.z < -1 || vProj.z > 1) continue;
+
+      const sx = ((vProj.x + 1) * rect.width) * 0.5;
+      const sy = ((-vProj.y + 1) * rect.height) * 0.5;
+      const pxDist = Math.hypot(sx - relX, sy - relY);
+
+      if (pxDist < CORNER_MAX_PX) {
+        const score = pxDist - (isPrimaryObj ? 1.5 : 0);
+        if (score < bestCornerScore) {
+          bestCornerScore = score;
+          bestCornerPt = vA.clone();
+          bestCornerObj = m;
+        }
+      }
+    }
+
+    // 2. Evaluate True Sharp Feature Edges (Perspective-Accurate Ray-to-Segment)
+    const edges = snapData.edges;
+    for (let i = 0; i < edges.length; i += 6) {
+      vA.set(edges[i], edges[i + 1], edges[i + 2]).applyMatrix4(matW);
+      vB.set(edges[i + 3], edges[i + 4], edges[i + 5]).applyMatrix4(matW);
+
+      raycaster.ray.distanceSqToSegment(vA, vB, ptOnRay, ptOnSeg);
+      const camDist = camera.position.distanceTo(ptOnSeg);
+
+      // Ignore back-side edges occluded behind the front surface
+      if (isFinite(frontHitDist) && camDist > frontHitDist + 35) continue;
+
+      vProj.copy(ptOnSeg).project(camera);
+      if (vProj.z < -1 || vProj.z > 1) continue;
+
+      const sx = ((vProj.x + 1) * rect.width) * 0.5;
+      const sy = ((-vProj.y + 1) * rect.height) * 0.5;
+      const pxDist = Math.hypot(sx - relX, sy - relY);
+
+      if (pxDist < EDGE_MAX_PX) {
+        const score = pxDist - (isPrimaryObj ? 1.2 : 0);
+        if (score < bestEdgeScore) {
+          bestEdgeScore = score;
+          bestEdgePt = ptOnSeg.clone();
+          bestEdgeObj = m;
+        }
+      }
+    }
+  }
+
+  const getHitNormal = (targetObj) => {
+    if (primaryHit && primaryHit.object === targetObj && primaryHit.face) {
+      return primaryHit.face.normal.clone().transformDirection(targetObj.matrixWorld).normalize();
+    }
+    for (let i = 0; i < hits.length; i++) {
+      if (hits[i].object === targetObj && hits[i].face) {
+        return hits[i].face.normal.clone().transformDirection(targetObj.matrixWorld).normalize();
+      }
+    }
+    return null;
+  };
+
+  if (bestCornerPt) {
+    return {
+      point: bestCornerPt,
+      object: bestCornerObj,
+      faceNormal: getHitNormal(bestCornerObj),
+      snapType: 'corner',
+      isCorner: true
+    };
+  }
+
+  if (bestEdgePt) {
+    return {
+      point: bestEdgePt,
+      object: bestEdgeObj,
+      faceNormal: getHitNormal(bestEdgeObj),
+      snapType: 'edge',
+      isCorner: false
+    };
+  }
+
+  if (primaryHit) {
+    return {
+      point: primaryHit.point.clone(),
+      object: primaryHit.object,
+      faceNormal: getHitNormal(primaryHit.object),
+      snapType: 'surface',
+      isCorner: false
+    };
+  }
+
+  return null;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -2693,7 +2839,6 @@ function setupEvents() {
     const isStationaryTap = (!pointerMovedBeyondTol && dx <= PICK_MOVE_TOL && dy <= PICK_MOVE_TOL);
 
     if (isToolActive()) {
-      // Only pick a point if user held for loupe OR did a clean stationary tap (never after dragging/moving model)
       if (wasLoupeActive || isStationaryTap) {
         let resolvedPoint = null;
         let resolvedMesh = null;
@@ -2939,7 +3084,6 @@ window.addEventListener('DOMContentLoaded', async () => {
   window.setCameraView = setCameraView;
   window.highlightAxisDimension = highlightAxisDimension;
 
-  // Default to Black/Dark theme unless user explicitly chose 'light'
   const savedTheme = localStorage.getItem('vt_viewer_theme');
   applyThemeState(savedTheme !== 'light');
 
