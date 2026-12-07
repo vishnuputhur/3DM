@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <title>CSL 3D Model Viewer</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#f1f5f9">
+  <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icon-192.png">
 
@@ -25,6 +25,7 @@
     html, body {
       -webkit-text-size-adjust: 100% !important;
       text-size-adjust: 100% !important;
+      background-color: #000000;
     }
 
     /* Mobile Screen Fit for Mode Toolbar */
@@ -327,7 +328,7 @@
     }
   </style>
 </head>
-<body>
+<body class="dark-mode">
 
   <div id="viewport"></div>
   <div id="snap-cursor"></div>
@@ -344,7 +345,7 @@
       <div class="title-box">
         <div class="app-title-row">
           <span class="app-name">CSL 3D Model Viewer</span>
-          <span id="app-pro-tag" class="pro-badge">PRO 4.0.1</span>
+          <span id="app-pro-tag" class="pro-badge">PRO</span>
         </div>
         <span class="csl-subtext">Cochin Shipyard Limited</span>
         <div id="active-file-display" class="file-name">no file loaded</div>
@@ -424,7 +425,7 @@
   <!-- ORTHOGRAPHIC & ISO VIEW BUTTONS -->
   <div class="views-bar">
     <button id="btn-freeze-orbit" class="view-btn btn-freeze" title="Switch Orbit / Pivot / Look">ORBIT</button>
-    <button id="btn-toggle-xray" class="view-btn btn-xray" title="Transparent internal steel parts">X-RAY</button>
+    <button id="btn-toggle-xray" class="view-btn btn-xray" title="Cycle Mode: Normal / X-Ray / Shell / Structure">MODE</button>
     <button id="btn-view-z" class="view-btn" title="Plan View (XY Plane)">Z</button>
     <button id="btn-view-y" class="view-btn" title="Side Elevation (XZ Plane)">Y</button>
     <button id="btn-view-x" class="view-btn" title="Section / Transverse (YZ Plane)">X</button>
@@ -588,12 +589,12 @@
 
   <!-- FLOATING THEME & INFO PILL -->
   <button id="btn-theme-toggle" class="btn-theme-circle" title="Toggle Theme">
-    <span id="theme-icon">☀️</span>
+    <span id="theme-icon">🌙</span>
   </button>
 
   <div id="info-pill" class="info-pill-container" title="Click for details">
     <div class="info-pill-icon">i</div>
-    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 4.0.1</div>
+    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 4.0.4</div>
   </div>
 
   <div id="loader">
