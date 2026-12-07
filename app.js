@@ -1,9 +1,13 @@
 'use strict';
 
 // ═══════════════════════════════════════════════════════════
-// GLOBAL ENGINE & SCENE STATE (v4.0.3)
+// GLOBAL ENGINE & SCENE STATE
 // ═══════════════════════════════════════════════════════════
-const APP_VERSION = '4.0.3';
+const PICK_HOLD_MS = 500;
+const PICK_MOVE_TOL = 10;
+const PIN_SIZE_CSS = 7;
+const LOUPE_CSS = 140;
+const LOUPE_SRC_PX = 36;
 
 let rhinoReady = false;
 let rhinoModule = null;
@@ -31,14 +35,15 @@ const modelBBox = new THREE.Box3();
 
 // Constant Screen-Space Pins & Measurement States
 const pointMarkersGroup = new THREE.Group();
+let _pinTexture = null;
 let measurePoints = [], pinMarkers = [], measureLine = null;
 let girthPoints = [], girthMarkers = [], girthLine = null;
 let anglePoints = [], angleMarkers = [], angleLines = [];
 let coordMarker = null;
 
 let currentMode = 'view';
-let isFrozen = false, isXRay = false, isDarkMode = false;
-let xrayStage = 0; // 0: Normal, 1: X-Ray Shell, 2: Structure Only, 3: Shells Only
+let isFrozen = false, isXRay = false, isDarkMode = true;
+let xrayStage = 0; // 0: MODE (Normal), 1: X-RAY, 2: SHELL, 3: STRUCT
 let isAutoColorEnabled = false;
 let navMode = 'orbit'; // 'orbit' | 'pivot' | 'look'
 let pivotIndicatorPin = null;
@@ -55,10 +60,13 @@ let activeProfile = localStorage.getItem('vt_viewer_profile') || 'PRO';
 // Active File Name Tracking
 let currentLoadedFileName = 'model.vts';
 
-// Magnifier Loupe State
+// Magnifier Loupe & Touch Hold-Ring State
 let isInspectingLoupe = false;
 let loupePendingUpdate = false;
-let loupeHoldTimer = null;
+let pickTimer = null;
+let holdRingEl = null;
+let ringTimer = null;
+let pointerMovedBeyondTol = false;
 const lastLoupePointer = { x: 0, y: 0 };
 let pointerDownPos = { x: 0, y: 0, time: 0 };
 
@@ -93,8 +101,17 @@ function resolveAciColor(colorVal, defaultHex = 0x38bdf8) {
     return defaultHex;
   }
   if (typeof colorVal === 'number') {
-    if (colorVal > 0 && colorVal < ACI_COLORS.length) return ACI_COLORS[colorVal];
-    if (colorVal > 255) return colorVal;
+    const absCol = Math.abs(colorVal);
+    if (absCol > 0 && absCol < ACI_COLORS.length) return ACI_COLORS[absCol];
+    if (absCol >= 250 && absCol <= 255) {
+      const g = Math.round(((absCol - 250) / 5) * 200 + 55);
+      return (g << 16) | (g << 8) | g;
+    }
+    if (absCol >= ACI_COLORS.length && absCol <= 255) {
+      const hue = ((absCol * 137.508) % 360) / 360;
+      return new THREE.Color().setHSL(hue, 0.72, 0.55).getHex();
+    }
+    if (absCol > 255) return absCol & 0xffffff;
   }
   return defaultHex;
 }
@@ -374,14 +391,14 @@ function handleCogExcelUpload(evt) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 3. THREE.JS INITIALIZATION WITH HIGH-CONTRAST 3D SHADING
+// 3. THREE.JS INITIALIZATION (DEFAULT BLACK BACKGROUND)
 // ═══════════════════════════════════════════════════════════
 function initThree() {
   const container = document.getElementById('viewport');
   snapCursorEl = document.getElementById('snap-cursor');
 
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xf1f5f9);
+  scene.background = new THREE.Color(0x000000);
 
   camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 5, 500000);
   camera.up.set(0, 0, 1);
@@ -404,10 +421,10 @@ function initThree() {
   controls.panSpeed = 0.8;
   controls.screenSpacePanning = true;
 
-  ambientLight = new THREE.AmbientLight(0xffffff, 0.22);
+  ambientLight = new THREE.AmbientLight(0xffffff, 0.28);
   scene.add(ambientLight);
 
-  hemiLight = new THREE.HemisphereLight(0xffffff, 0x1e293b, 0.28);
+  hemiLight = new THREE.HemisphereLight(0xffffff, 0x1e293b, 0.34);
   hemiLight.position.set(0, 0, 5000);
   scene.add(hemiLight);
 
@@ -415,11 +432,11 @@ function initThree() {
   dirLight1.position.set(6000, -5000, 7500);
   scene.add(dirLight1);
 
-  dirLight2 = new THREE.DirectionalLight(0xcbd5e1, 0.42);
+  dirLight2 = new THREE.DirectionalLight(0xcbd5e1, 0.45);
   dirLight2.position.set(-6500, 5500, 2000);
   scene.add(dirLight2);
 
-  dirLight3 = new THREE.DirectionalLight(0x475569, 0.15);
+  dirLight3 = new THREE.DirectionalLight(0x64748b, 0.22);
   dirLight3.position.set(0, 0, -8000);
   scene.add(dirLight3);
 
@@ -484,6 +501,7 @@ function animate() {
   requestAnimationFrame(animate);
   if (controls) controls.update();
   updateZoomAdaptiveEdges();
+  updatePinSizes();
   if (renderer && scene && camera) renderer.render(scene, camera);
 }
 
@@ -516,7 +534,7 @@ function clearModelScene() {
   isXRay = false;
   const btnXrayReset = document.getElementById('btn-toggle-xray');
   if (btnXrayReset) {
-    btnXrayReset.innerText = 'X-RAY';
+    btnXrayReset.innerText = 'MODE';
     btnXrayReset.classList.remove('active-xray');
   }
   updateAutoColorButtonUI();
@@ -541,10 +559,12 @@ function buildPartEdgeLines() {
 
   if (!sharedEdgeMaterial) {
     sharedEdgeMaterial = new THREE.LineBasicMaterial({
-      color: 0x0f172a,
+      color: isDarkMode ? 0x94a3b8 : 0x0f172a,
       transparent: true,
-      opacity: 0.26
+      opacity: 0.24
     });
+  } else {
+    sharedEdgeMaterial.color.setHex(isDarkMode ? 0x94a3b8 : 0x0f172a);
   }
   sharedEdgeMaterial.clippingPlanes = [];
   sharedEdgeMaterial.visible = false;
@@ -652,7 +672,7 @@ function load3ddBuffer(textData, fileName) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 3D DXF LOADER
+// 3D DXF LOADER (PRESERVES ORIGINAL DXF COLORS + AUTO-COLOR READY)
 // ═══════════════════════════════════════════════════════════
 function loadDxfBuffer(textData, fileName) {
   showLoader(`Reconstructing CAD Members with Original Colors...`);
@@ -669,16 +689,36 @@ function loadDxfBuffer(textData, fileName) {
       if (!dxf) throw new Error('Corrupted or unreadable DXF structure.');
 
       const layerColorMap = {};
-      const layerTable = (dxf.tables && dxf.tables.layer && dxf.tables.layer.layers) ? dxf.tables.layer.layers : (dxf.tables && dxf.tables.layers) ? dxf.tables.layers : {};
+      const layerTable = (dxf.tables && dxf.tables.layer && dxf.tables.layer.layers)
+        ? dxf.tables.layer.layers
+        : (dxf.tables && dxf.tables.layers) ? dxf.tables.layers : {};
       
       Object.keys(layerTable).forEach(k => {
         const lyr = layerTable[k];
-        if (lyr && lyr.color !== undefined) {
-          layerColorMap[k] = resolveAciColor(lyr.color, 0x38bdf8);
+        if (lyr) {
+          if (lyr.color !== undefined) {
+            layerColorMap[k] = resolveAciColor(lyr.color, 0x38bdf8);
+          } else if (lyr.colorIndex !== undefined) {
+            layerColorMap[k] = resolveAciColor(lyr.colorIndex, 0x38bdf8);
+          }
         }
       });
 
       const expandedEntities = [];
+
+      function getEntityExplicitColor(ent) {
+        if (!ent) return null;
+        if (ent.trueColor !== undefined && ent.trueColor > 0) {
+          return ent.trueColor & 0xffffff;
+        }
+        if (ent.color !== undefined && ent.color !== 0 && ent.color !== 256) {
+          return resolveAciColor(ent.color);
+        }
+        if (ent.colorIndex !== undefined && ent.colorIndex !== 0 && ent.colorIndex !== 256) {
+          return resolveAciColor(ent.colorIndex);
+        }
+        return null;
+      }
 
       function processEntity(ent, transformMatrix, parentColor, parentBlock) {
         if (ent.type === 'INSERT') {
@@ -701,9 +741,10 @@ function loadDxfBuffer(textData, fileName) {
             );
 
             const combinedMatrix = transformMatrix ? new THREE.Matrix4().multiplyMatrices(transformMatrix, m) : m;
-            const currentInsertColor = (ent.color !== undefined && ent.color !== 0 && ent.color !== 256)
-              ? resolveAciColor(ent.color)
-              : parentColor;
+            const explicitInsertCol = getEntityExplicitColor(ent);
+            const currentInsertColor = (explicitInsertCol !== null)
+              ? explicitInsertCol
+              : (ent.layer && layerColorMap[ent.layer] !== undefined ? layerColorMap[ent.layer] : parentColor);
 
             blk.entities.forEach(bEnt => {
               const cloneEnt = JSON.parse(JSON.stringify(bEnt));
@@ -743,10 +784,12 @@ function loadDxfBuffer(textData, fileName) {
 
       expandedEntities.forEach((ent) => {
         const lName = ent.layer || 'Default';
+        const explicitCol = getEntityExplicitColor(ent);
         let resolvedColor = 0x38bdf8;
-        if (ent.color !== undefined && ent.color !== 0 && ent.color !== 256) {
-          resolvedColor = resolveAciColor(ent.color);
-        } else if (ent._inheritedColor) {
+
+        if (explicitCol !== null) {
+          resolvedColor = explicitCol;
+        } else if (ent._inheritedColor !== null && ent._inheritedColor !== undefined) {
           resolvedColor = ent._inheritedColor;
         } else if (layerColorMap[lName] !== undefined) {
           resolvedColor = layerColorMap[lName];
@@ -1233,12 +1276,47 @@ function setCameraView(preset) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 6. INTELLIGENT OSNAP (CORNER & EDGE AUTO-MAGNETIC SNAP)
+// 6. CRISP CIRCULAR PINS & INTELLIGENT OSNAP
 // ═══════════════════════════════════════════════════════════
+function getPinTexture() {
+  if (_pinTexture) return _pinTexture;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.beginPath(); g.arc(64, 64, 52, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+  g.beginPath(); g.arc(64, 64, 42, 0, Math.PI * 2); g.fillStyle = '#0f172a'; g.fill();
+  g.beginPath(); g.arc(64, 64, 30, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  if (THREE.sRGBEncoding !== undefined) tex.encoding = THREE.sRGBEncoding;
+  _pinTexture = tex;
+  return tex;
+}
+
+function updatePinSizes() {
+  if (!renderer) return;
+  const size = PIN_SIZE_CSS * renderer.getPixelRatio();
+  const kids = pointMarkersGroup.children;
+  for (let i = 0; i < kids.length; i++) {
+    const m = kids[i].material;
+    if (m && m.size !== size) m.size = size;
+  }
+}
+
 function createScreenSpacePin(worldPos, colorHex = 0x0284c7) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute([worldPos.x, worldPos.y, worldPos.z], 3));
-  const mat = new THREE.PointsMaterial({ color: colorHex, size: 9, sizeAttenuation: false, depthTest: false });
+  const dpr = renderer ? renderer.getPixelRatio() : 1;
+  const mat = new THREE.PointsMaterial({
+    color: colorHex,
+    map: getPinTexture(),
+    size: PIN_SIZE_CSS * dpr,
+    sizeAttenuation: false,
+    transparent: true,
+    alphaTest: 0.15,
+    depthTest: false
+  });
   const point = new THREE.Points(geom, mat);
   pointMarkersGroup.add(point);
   return point;
@@ -1319,8 +1397,43 @@ function findMagneticSnapPoint(screenX, screenY) {
 }
 
 // ═══════════════════════════════════════════════════════════
-// MAGNIFIER LOUPE ENGINE
+// HOLD RING & HIGH-DPI MAGNIFIER LOUPE ENGINE
 // ═══════════════════════════════════════════════════════════
+function hideHoldRing() {
+  if (ringTimer) { clearTimeout(ringTimer); ringTimer = null; }
+  if (holdRingEl) holdRingEl.style.display = 'none';
+}
+
+function showHoldRing(x, y) {
+  hideHoldRing();
+  ringTimer = setTimeout(() => {
+    ringTimer = null;
+    if (!holdRingEl) {
+      holdRingEl = document.createElement('div');
+      Object.assign(holdRingEl.style, {
+        position: 'fixed', width: '56px', height: '56px',
+        marginLeft: '-28px', marginTop: '-28px', boxSizing: 'border-box',
+        borderRadius: '50%', border: '3px solid #0284c7',
+        background: 'rgba(2,132,199,0.14)', pointerEvents: 'none', zIndex: '9998'
+      });
+      document.body.appendChild(holdRingEl);
+    }
+    holdRingEl.style.left = x + 'px';
+    holdRingEl.style.top = Math.max(y - 70, 40) + 'px';
+    holdRingEl.style.transition = 'none';
+    holdRingEl.style.transform = 'scale(0.15)';
+    holdRingEl.style.display = 'block';
+    void holdRingEl.offsetWidth;
+    holdRingEl.style.transition = `transform ${Math.max(PICK_HOLD_MS - 250, 100)}ms linear`;
+    holdRingEl.style.transform = 'scale(1)';
+  }, 250);
+}
+
+function cancelPickTimer() {
+  if (pickTimer) { clearTimeout(pickTimer); pickTimer = null; }
+  hideHoldRing();
+}
+
 function requestLoupeUpdate() {
   if (loupePendingUpdate) return;
   loupePendingUpdate = true;
@@ -1336,49 +1449,90 @@ function renderLoupe(screenX, screenY) {
   const loupeCanvas = document.getElementById('loupe-canvas');
   if (!loupeEl || !loupeCanvas) return;
 
-  const loupeCtx = loupeCanvas.getContext('2d');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const back = Math.round(LOUPE_CSS * dpr);
+  if (loupeCanvas.width !== back) {
+    loupeCanvas.width = back;
+    loupeCanvas.height = back;
+    loupeCanvas.style.width = LOUPE_CSS + 'px';
+    loupeCanvas.style.height = LOUPE_CSS + 'px';
+  }
+  const ctx = loupeCanvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
   loupeEl.style.left = `${screenX}px`;
   loupeEl.style.top = `${Math.max(screenY - 120, 80)}px`;
   loupeEl.style.display = 'block';
 
-  const snap = findMagneticSnapPoint(screenX, screenY);
-  if (snap) {
-    activeSnappedPoint = snap;
-    const ptScreen = snap.point.clone().project(camera);
-    const w = renderer.domElement.width;
-    const h = renderer.domElement.height;
-    const srcX = (ptScreen.x * 0.5 + 0.5) * w - 70;
-    const srcY = (-ptScreen.y * 0.5 + 0.5) * h - 70;
+  ctx.fillStyle = isDarkMode ? '#000000' : '#f1f5f9';
+  ctx.fillRect(0, 0, back, back);
 
-    loupeCtx.clearRect(0, 0, 140, 140);
-    try {
-      loupeCtx.drawImage(renderer.domElement, Math.max(0, srcX), Math.max(0, srcY), 140, 140, 0, 0, 140, 140);
-      loupeCtx.save();
-      loupeCtx.translate(70, 70);
-      if (snap.snapType === 'corner') {
-        loupeCtx.strokeStyle = '#10b981';
-        loupeCtx.lineWidth = 2.5;
-        loupeCtx.strokeRect(-6, -6, 12, 12);
-      } else if (snap.snapType === 'edge') {
-        loupeCtx.strokeStyle = '#0284c7';
-        loupeCtx.lineWidth = 2.5;
-        loupeCtx.beginPath();
-        loupeCtx.moveTo(0, -7);
-        loupeCtx.lineTo(6, 5);
-        loupeCtx.lineTo(-6, 5);
-        loupeCtx.closePath();
-        loupeCtx.stroke();
-      }
-      loupeCtx.restore();
-    } catch (e) {}
-  }
+  const snap = findMagneticSnapPoint(screenX, screenY);
+  if (!snap) return;
+  activeSnappedPoint = snap;
+
+  const p = snap.point.clone().project(camera);
+  const rw = renderer.domElement.width;
+  const rh = renderer.domElement.height;
+  const cx = (p.x * 0.5 + 0.5) * rw;
+  const cy = (-p.y * 0.5 + 0.5) * rh;
+  const scale = back / LOUPE_SRC_PX;
+
+  let sx = cx - LOUPE_SRC_PX / 2, sy = cy - LOUPE_SRC_PX / 2;
+  let sw = LOUPE_SRC_PX, sh = LOUPE_SRC_PX;
+  let dx = 0, dy = 0;
+  if (sx < 0) { dx = -sx * scale; sw += sx; sx = 0; }
+  if (sy < 0) { dy = -sy * scale; sh += sy; sy = 0; }
+  if (sx + sw > rw) sw = rw - sx;
+  if (sy + sh > rh) sh = rh - sy;
+
+  try {
+    renderer.render(scene, camera);
+    if (sw > 0 && sh > 0) {
+      ctx.drawImage(renderer.domElement, sx, sy, sw, sh, dx, dy, sw * scale, sh * scale);
+    }
+  } catch (e) {}
+
+  const c = back / 2, u = dpr;
+  const arm = 18 * u, gap = 9 * u;
+  const segs = [
+    [c - arm, c, c - gap, c], [c + gap, c, c + arm, c],
+    [c, c - arm, c, c - gap], [c, c + gap, c, c + arm]
+  ];
+  ctx.save();
+  ctx.lineCap = 'round';
+  [[isDarkMode ? '#000000' : '#ffffff', 3.4 * u], ['#38bdf8', 1.6 * u]].forEach(([col, w]) => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    segs.forEach(([x1, y1, x2, y2]) => { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); });
+    ctx.stroke();
+  });
+
+  const symCol = snap.snapType === 'corner' ? '#10b981' : snap.snapType === 'edge' ? '#0284c7' : '#f59e0b';
+  [[isDarkMode ? '#000000' : '#ffffff', 4.5 * u], [symCol, 2.3 * u]].forEach(([col, w]) => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = w;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    if (snap.snapType === 'corner') {
+      ctx.rect(c - 6 * u, c - 6 * u, 12 * u, 12 * u);
+    } else if (snap.snapType === 'edge') {
+      ctx.moveTo(c, c - 7 * u);
+      ctx.lineTo(c + 7 * u, c + 6 * u);
+      ctx.lineTo(c - 7 * u, c + 6 * u);
+      ctx.closePath();
+    } else {
+      ctx.arc(c, c, 4.5 * u, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  });
+  ctx.restore();
 }
 
 function hideLoupe() {
-  if (loupeHoldTimer) {
-    clearTimeout(loupeHoldTimer);
-    loupeHoldTimer = null;
-  }
+  cancelPickTimer();
   isInspectingLoupe = false;
   const loupeEl = document.getElementById('magnifier-loupe');
   if (loupeEl) loupeEl.style.display = 'none';
@@ -1488,7 +1642,8 @@ function setupColorPaletteEvents() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 8. PROFILE, GRAPHICS QUALITY & 4-STAGE X-RAY CYCLE
+// 8. PROFILE, GRAPHICS QUALITY & 4-STAGE MODE CYCLE
+//    0: MODE (Normal) -> 1: X-RAY -> 2: SHELL -> 3: STRUCT
 // ═══════════════════════════════════════════════════════════
 function setMeshTransparency(m, isTransparent, opacityVal) {
   if (!m || !m.material) return;
@@ -1511,17 +1666,17 @@ function applyXrayStage(stage) {
   const hasBothGroups = shellMeshes.length > 0 && structureMeshes.length > 0;
 
   if (stage === 0) {
-    // 0: Normal Solid Model
+    // 0: Normal Solid Model -> Button shows "MODE"
     meshList.forEach(m => {
       m.visible = true;
       setMeshTransparency(m, false, 1.0);
     });
     if (btnXray) {
-      btnXray.innerText = 'X-RAY';
+      btnXray.innerText = 'MODE';
       btnXray.classList.remove('active-xray');
     }
   } else if (stage === 1) {
-    // 1: X-Ray (Outer shell plates transparent, internal structure solid)
+    // 1st Tap: X-RAY (Outer shell & top deck plates transparent, internal structure solid)
     if (hasBothGroups) {
       shellMeshes.forEach(m => {
         m.visible = true;
@@ -1542,7 +1697,22 @@ function applyXrayStage(stage) {
       btnXray.classList.add('active-xray');
     }
   } else if (stage === 2) {
-    // 2: Structure Only (Hide outer/large shell plates)
+    // 2nd Tap: SHELL (Show ONLY outer shell & top deck plates)
+    if (!hasBothGroups) {
+      applyXrayStage(0);
+      return;
+    }
+    shellMeshes.forEach(m => {
+      m.visible = true;
+      setMeshTransparency(m, false, 1.0);
+    });
+    structureMeshes.forEach(m => { m.visible = false; });
+    if (btnXray) {
+      btnXray.innerText = 'SHELL';
+      btnXray.classList.add('active-xray');
+    }
+  } else if (stage === 3) {
+    // 3rd Tap: STRUCT (Hide outer shell & top deck plates, show ONLY internal structure)
     if (!hasBothGroups) {
       applyXrayStage(0);
       return;
@@ -1554,21 +1724,6 @@ function applyXrayStage(stage) {
     });
     if (btnXray) {
       btnXray.innerText = 'STRUCT';
-      btnXray.classList.add('active-xray');
-    }
-  } else if (stage === 3) {
-    // 3: Shells & Longitudinal Plates Only (Hide internal structure)
-    if (!hasBothGroups) {
-      applyXrayStage(0);
-      return;
-    }
-    shellMeshes.forEach(m => {
-      m.visible = true;
-      setMeshTransparency(m, false, 1.0);
-    });
-    structureMeshes.forEach(m => { m.visible = false; });
-    if (btnXray) {
-      btnXray.innerText = 'SHELLS';
       btnXray.classList.add('active-xray');
     }
   }
@@ -1589,12 +1744,12 @@ function applyQualityProfile(profile) {
 
   if (profile === 'PRO') {
     if (btnQuality) { btnQuality.innerText = 'PRO'; btnQuality.className = 'btn-quality mode-pro'; }
-    if (proBadge) { proBadge.innerText = `PRO ${APP_VERSION}`; proBadge.style.background = 'linear-gradient(135deg, #0284c7, #0369a1)'; }
+    if (proBadge) { proBadge.innerText = 'PRO'; proBadge.style.background = 'linear-gradient(135deg, #0284c7, #0369a1)'; }
     document.body.classList.remove('lite-mode');
     if (renderer) renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   } else {
     if (btnQuality) { btnQuality.innerText = 'LITE'; btnQuality.className = 'btn-quality mode-lite'; }
-    if (proBadge) { proBadge.innerText = `LITE ${APP_VERSION}`; proBadge.style.background = '#64748b'; }
+    if (proBadge) { proBadge.innerText = 'LITE'; proBadge.style.background = '#64748b'; }
     document.body.classList.add('lite-mode');
     if (renderer) renderer.setPixelRatio(1.0);
     if (sharedEdgeMaterial) sharedEdgeMaterial.visible = false;
@@ -2352,8 +2507,12 @@ async function showRecentModal() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 14. MODEL MOVEMENT ENABLED IN ALL TABS + PRECISION LOUPE
+// 14. SAFE POINT PICKING (HOLD RING + NO ACCIDENTAL DROP ON MOVE)
 // ═══════════════════════════════════════════════════════════
+function isToolActive() {
+  return ['measure', 'coords', 'angle', 'girth'].includes(currentMode);
+}
+
 function updateControlsLockState() {
   if (!controls) return;
   controls.enabled = !isFrozen;
@@ -2377,6 +2536,18 @@ function switchMode(newMode) {
 
   updateControlsLockState();
   if (snapCursorEl) snapCursorEl.style.display = 'none';
+}
+
+function applyThemeState(dark) {
+  isDarkMode = Boolean(dark);
+  document.body.classList.toggle('dark-mode', isDarkMode);
+  const iconEl = document.getElementById('theme-icon');
+  if (iconEl) iconEl.innerText = isDarkMode ? '🌙' : '☀️';
+  if (scene) scene.background = new THREE.Color(isDarkMode ? 0x000000 : 0xf1f5f9);
+  if (sharedEdgeMaterial) {
+    sharedEdgeMaterial.color.setHex(isDarkMode ? 0x94a3b8 : 0x0f172a);
+    sharedEdgeMaterial.needsUpdate = true;
+  }
 }
 
 function setupEvents() {
@@ -2404,6 +2575,7 @@ function setupEvents() {
 
   const btnXray = document.getElementById('btn-toggle-xray');
   if (btnXray) {
+    btnXray.innerText = 'MODE';
     btnXray.addEventListener('click', cycleXrayMode);
   }
 
@@ -2426,10 +2598,7 @@ function setupEvents() {
   const btnTheme = document.getElementById('btn-theme-toggle');
   if (btnTheme) {
     btnTheme.addEventListener('click', () => {
-      isDarkMode = !isDarkMode;
-      document.body.classList.toggle('dark-mode', isDarkMode);
-      document.getElementById('theme-icon').innerText = isDarkMode ? '🌙' : '☀️';
-      if (scene) scene.background = new THREE.Color(isDarkMode ? 0x0a0f1d : 0xf1f5f9);
+      applyThemeState(!isDarkMode);
       localStorage.setItem('vt_viewer_theme', isDarkMode ? 'dark' : 'light');
     });
   }
@@ -2447,35 +2616,51 @@ function setupEvents() {
 
   dom.addEventListener('pointerdown', (e) => {
     pointerDownPos = { x: e.clientX, y: e.clientY, time: performance.now() };
+    pointerMovedBeyondTol = false;
     lastLoupePointer.x = e.clientX;
     lastLoupePointer.y = e.clientY;
 
-    const isToolMode = ['measure', 'coords', 'angle', 'girth'].includes(currentMode);
     const isPrimary = (e.button === 0 || e.pointerType === 'touch' || e.button === undefined);
 
-    if (isToolMode && isPrimary) {
+    if (isToolActive() && isPrimary) {
       if (isFrozen) {
+        cancelPickTimer();
         controls.enabled = false;
         isInspectingLoupe = true;
         requestLoupeUpdate();
-      } else {
+      } else if (e.pointerType !== 'mouse') {
         controls.enabled = true;
-        loupeHoldTimer = setTimeout(() => {
+        cancelPickTimer();
+        showHoldRing(e.clientX, e.clientY);
+        pickTimer = setTimeout(() => {
+          pickTimer = null;
+          hideHoldRing();
           controls.enabled = false;
           isInspectingLoupe = true;
           requestLoupeUpdate();
-        }, 260);
+        }, PICK_HOLD_MS);
+      } else {
+        controls.enabled = true;
+        cancelPickTimer();
+        pickTimer = setTimeout(() => {
+          pickTimer = null;
+          controls.enabled = false;
+          isInspectingLoupe = true;
+          requestLoupeUpdate();
+        }, PICK_HOLD_MS);
       }
     } else {
+      cancelPickTimer();
       updateControlsLockState();
     }
   });
 
   dom.addEventListener('pointermove', (e) => {
     const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-    if (!isInspectingLoupe && loupeHoldTimer && moveDist > 10) {
-      clearTimeout(loupeHoldTimer);
-      loupeHoldTimer = null;
+
+    if (!isInspectingLoupe && moveDist > PICK_MOVE_TOL) {
+      pointerMovedBeyondTol = true;
+      cancelPickTimer();
     }
 
     if (isInspectingLoupe) {
@@ -2484,7 +2669,7 @@ function setupEvents() {
       requestLoupeUpdate();
     }
 
-    if (['measure', 'coords', 'girth', 'angle'].includes(currentMode)) {
+    if (isToolActive() && !pointerMovedBeyondTol) {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
       if (snap) {
         activeSnappedPoint = snap;
@@ -2505,37 +2690,40 @@ function setupEvents() {
     const wasLoupeActive = isInspectingLoupe;
     const dx = Math.abs(e.clientX - pointerDownPos.x);
     const dy = Math.abs(e.clientY - pointerDownPos.y);
-    const isClickOrTap = (dx < 10 && dy < 10);
+    const isStationaryTap = (!pointerMovedBeyondTol && dx <= PICK_MOVE_TOL && dy <= PICK_MOVE_TOL);
 
-    let resolvedPoint = null;
-    let resolvedMesh = null;
-    let resolvedNormal = null;
+    if (isToolActive()) {
+      // Only pick a point if user held for loupe OR did a clean stationary tap (never after dragging/moving model)
+      if (wasLoupeActive || isStationaryTap) {
+        let resolvedPoint = null;
+        let resolvedMesh = null;
+        let resolvedNormal = null;
 
-    if (activeSnappedPoint) {
-      resolvedPoint = activeSnappedPoint.point;
-      resolvedMesh = activeSnappedPoint.object;
-      resolvedNormal = activeSnappedPoint.faceNormal || null;
-    } else {
-      const snap = findMagneticSnapPoint(e.clientX, e.clientY);
-      if (snap) {
-        resolvedPoint = snap.point;
-        resolvedMesh = snap.object;
-        resolvedNormal = snap.faceNormal || null;
+        if (wasLoupeActive && activeSnappedPoint) {
+          resolvedPoint = activeSnappedPoint.point;
+          resolvedMesh = activeSnappedPoint.object;
+          resolvedNormal = activeSnappedPoint.faceNormal || null;
+        } else {
+          const snap = findMagneticSnapPoint(e.clientX, e.clientY);
+          if (snap) {
+            resolvedPoint = snap.point;
+            resolvedMesh = snap.object;
+            resolvedNormal = snap.faceNormal || null;
+          }
+        }
+
+        if (resolvedPoint) {
+          if (currentMode === 'measure') registerMeasurementPoint(resolvedPoint);
+          else if (currentMode === 'coords') registerCoordinatePoint(resolvedPoint);
+          else if (currentMode === 'girth') registerGirthPoint(resolvedPoint, resolvedMesh, resolvedNormal);
+          else if (currentMode === 'angle') registerAnglePoint(resolvedPoint);
+        }
       }
-    }
-
-    if (['measure', 'coords', 'girth', 'angle'].includes(currentMode)) {
-      if (resolvedPoint && (isClickOrTap || wasLoupeActive)) {
-        if (currentMode === 'measure') registerMeasurementPoint(resolvedPoint);
-        else if (currentMode === 'coords') registerCoordinatePoint(resolvedPoint);
-        else if (currentMode === 'girth') registerGirthPoint(resolvedPoint, resolvedMesh, resolvedNormal);
-        else if (currentMode === 'angle') registerAnglePoint(resolvedPoint);
-      }
-    } else if (currentMode === 'inspect' && isClickOrTap) {
+    } else if (currentMode === 'inspect' && isStationaryTap) {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
       if (snap) handleInspectClick(snap);
       else clearInspectSelection();
-    } else if (currentMode === 'view' && navMode === 'pivot' && isClickOrTap) {
+    } else if (currentMode === 'view' && navMode === 'pivot' && isStationaryTap) {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
       if (snap && snap.point) {
         controls.target.copy(snap.point);
@@ -2544,11 +2732,13 @@ function setupEvents() {
       }
     }
 
+    pointerMovedBeyondTol = false;
     hideLoupe();
     updateControlsLockState();
   });
 
   dom.addEventListener('pointercancel', () => {
+    pointerMovedBeyondTol = false;
     hideLoupe();
     updateControlsLockState();
   });
@@ -2732,7 +2922,7 @@ function hideLoader() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 15. BOOTSTRAP INITIALIZATION
+// 15. BOOTSTRAP INITIALIZATION (DEFAULT DARK / BLACK THEME)
 // ═══════════════════════════════════════════════════════════
 window.addEventListener('DOMContentLoaded', async () => {
   initThree();
@@ -2749,20 +2939,16 @@ window.addEventListener('DOMContentLoaded', async () => {
   window.setCameraView = setCameraView;
   window.highlightAxisDimension = highlightAxisDimension;
 
+  // Default to Black/Dark theme unless user explicitly chose 'light'
+  const savedTheme = localStorage.getItem('vt_viewer_theme');
+  applyThemeState(savedTheme !== 'light');
+
   try {
     await initDB();
     const recents = await getAllRecentModels();
     if (recents && recents.length > 0) showRecentModal();
   } catch (e) {
     console.warn('DB initialization error:', e);
-  }
-
-  const savedTheme = localStorage.getItem('vt_viewer_theme');
-  if (savedTheme === 'dark') {
-    isDarkMode = true;
-    document.body.classList.add('dark-mode');
-    document.getElementById('theme-icon').innerText = '🌙';
-    if (scene) scene.background = new THREE.Color(0x0a0f1d);
   }
 });
 
