@@ -1,28 +1,19 @@
 'use strict';
 
-// ═══════════════════════════════════════════════════════════
-// GLOBAL ENGINE & SCENE STATE
-// ═══════════════════════════════════════════════════════════
 const PICK_HOLD_MS = 500;
 const PICK_MOVE_TOL = 10;
 const PIN_SIZE_CSS = 7;
 const LOUPE_CSS = 140;
-const LOUPE_SRC_PX = 36;
+const LOUPE_OPTICAL_ZOOM = 4.5;
 
-let rhinoReady = false;
-let rhinoModule = null;
-
-let occtReady = false;
-let occtEngine = null;
+let rhinoReady = false, rhinoModule = null;
+let occtReady = false, occtEngine = null;
 
 let scene, camera, renderer, controls;
 const modelRoot = new THREE.Group();
-let meshList = [];
-let edgeLinesList = [];
-let sharedEdgeMaterial = null;
+let meshList = [], edgeLinesList = [], sharedEdgeMaterial = null;
 let dirLight1, dirLight2, dirLight3, hemiLight, ambientLight;
 
-// MULTI-AXIS COMPOUND CLIPPING PLANES
 const clipPlanes = {
   x: new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0),
   y: new THREE.Plane(new THREE.Vector3(0, -1, 0), 0),
@@ -33,7 +24,6 @@ const clipInverts = { x: -1, y: -1, z: -1 };
 let currentCutAxis = 'z';
 const modelBBox = new THREE.Box3();
 
-// Constant Screen-Space Pins & Measurement States
 const pointMarkersGroup = new THREE.Group();
 let _pinTexture = null;
 let measurePoints = [], pinMarkers = [], measureLine = null;
@@ -43,11 +33,10 @@ let coordMarker = null;
 
 let currentMode = 'view';
 let isFrozen = false, isXRay = false, isDarkMode = true;
-let xrayStage = 0; // 0: MODE (Normal), 1: X-RAY, 2: SHELL, 3: STRUCT
+let xrayStage = 0;
 let isAutoColorEnabled = false;
-let navMode = 'orbit'; // 'orbit' | 'pivot' | 'look'
-let pivotIndicatorPin = null;
-let pivotIndicatorTimer = null;
+let navMode = 'orbit';
+let pivotIndicatorPin = null, pivotIndicatorTimer = null;
 
 let snapCursorEl = null, activeSnappedPoint = null, selectedColorDotHex = null;
 let selectedObject = null, selectedLocalBox = null;
@@ -56,50 +45,35 @@ const dimensionLinesGroup = new THREE.Group();
 
 let currentScale = window.innerWidth >= 768 ? 1.25 : 1.0;
 let activeProfile = localStorage.getItem('vt_viewer_profile') || 'PRO';
-
-// Active File Name Tracking
 let currentLoadedFileName = 'model.vts';
 
-// Magnifier Loupe & Touch Hold-Ring State
-let isInspectingLoupe = false;
-let loupePendingUpdate = false;
-let pickTimer = null;
-let holdRingEl = null;
-let ringTimer = null;
+let isInspectingLoupe = false, loupePendingUpdate = false;
+let pickTimer = null, holdRingEl = null, ringTimer = null;
 let pointerMovedBeyondTol = false;
 const lastLoupePointer = { x: 0, y: 0 };
 let pointerDownPos = { x: 0, y: 0, time: 0 };
 
-// ═══════════════════════════════════════════════════════════
-// FULL AUTOCAD ACI STANDARD COLOR MAPPER
-// ═══════════════════════════════════════════════════════════
 const ACI_COLORS = [
-  0x000000, 0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xffffff,
-  0x808080, 0xc0c0c0, 0xff0000, 0xff7f7f, 0xcc0000, 0xcc6666, 0x990000, 0x994c4c,
-  0x660000, 0x663333, 0x330000, 0x331919, 0xff3f00, 0xff9f7f, 0xcc3300, 0xcc7f66,
-  0x992600, 0x995f4c, 0x661900, 0x663f33, 0x330c00, 0x331f19, 0xff7f00, 0xffbf7f,
-  0xcc6600, 0xcc9966, 0x994c00, 0x99734c, 0x663300, 0x664c33, 0x331900, 0x332619,
-  0xffbf00, 0xffdf7f, 0xcc9900, 0xccb366, 0x997300, 0x99864c, 0x664c00, 0x665933,
-  0x332600, 0x332c19, 0xffff00, 0xffff7f, 0xcccc00, 0xcccc66, 0x999900, 0x99994c,
-  0x666600, 0x666633, 0x333300, 0x333319, 0xbfff00, 0xdfff7f, 0x99cc00, 0xb3cc66,
-  0x739900, 0x86994c, 0x4c6600, 0x596633, 0x263300, 0x2c3319, 0x7fff00, 0xbfff7f,
-  0x66cc00, 0x99cc66, 0x4c9900, 0x73994c, 0x336600, 0x4c6633, 0x193300, 0x263319,
-  0x3fff00, 0x9fff7f, 0x33cc00, 0x7fcc66, 0x269900, 0x5f994c, 0x196600, 0x3f6633,
-  0x00ff00, 0x7fff7f, 0x00cc00, 0x66cc66, 0x009900, 0x4c994c, 0x006600, 0x336633,
-  0x00ff3f, 0x7fff9f, 0x00cc33, 0x66cc7f, 0x009926, 0x4c995f, 0x006619, 0x33663f,
-  0x00ff7f, 0x7fffbf, 0x00cc66, 0x66cc99, 0x00994c, 0x4c9973, 0x006633, 0x33664c,
-  0x00ffbf, 0x7fffdf, 0x00cc99, 0x66ccb3, 0x009973, 0x4c9986, 0x00664c, 0x336659,
-  0x00ffff, 0x7fffff, 0x00cccc, 0x66cccc, 0x009999, 0x4c9999, 0x006666, 0x336666,
-  0x00bfff, 0x7fdfff, 0x0099cc, 0x66b3cc, 0x007399, 0x4c8699, 0x004c66, 0x335966,
-  0x007fff, 0x7fbfff, 0x0066cc, 0x6699cc, 0x004c99, 0x4c7399, 0x003366, 0x334c66,
-  0x003fff, 0x7f9fff, 0x0033cc, 0x667fcc, 0x002699, 0x4c5f99, 0x001966, 0x333f66,
-  0x0000ff, 0x7f7fff, 0x0000cc, 0x6666cc, 0x000099, 0x4c4c99, 0x000066, 0x333366
+  0x000000,0xff0000,0xffff00,0x00ff00,0x00ffff,0x0000ff,0xff00ff,0xffffff,0x808080,0xc0c0c0,
+  0xff0000,0xff7f7f,0xcc0000,0xcc6666,0x990000,0x994c4c,0x660000,0x663333,0x330000,0x331919,
+  0xff3f00,0xff9f7f,0xcc3300,0xcc7f66,0x992600,0x995f4c,0x661900,0x663f33,0x330c00,0x331f19,
+  0xff7f00,0xffbf7f,0xcc6600,0xcc9966,0x994c00,0x99734c,0x663300,0x664c33,0x331900,0x332619,
+  0xffbf00,0xffdf7f,0xcc9900,0xccb366,0x997300,0x99864c,0x664c00,0x665933,0x332600,0x332c19,
+  0xffff00,0xffff7f,0xcccc00,0xcccc66,0x999900,0x99994c,0x666600,0x666633,0x333300,0x333319,
+  0xbfff00,0xdfff7f,0x99cc00,0xb3cc66,0x739900,0x86994c,0x4c6600,0x596633,0x263300,0x2c3319,
+  0x7fff00,0xbfff7f,0x66cc00,0x99cc66,0x4c9900,0x73994c,0x336600,0x4c6633,0x193300,0x263319,
+  0x3fff00,0x9fff7f,0x33cc00,0x7fcc66,0x269900,0x5f994c,0x196600,0x3f6633,0x00ff00,0x7fff7f,
+  0x00cc00,0x66cc66,0x009900,0x4c994c,0x006600,0x336633,0x00ff3f,0x7fff9f,0x00cc33,0x66cc7f,
+  0x009926,0x4c995f,0x006619,0x33663f,0x00ff7f,0x7fffbf,0x00cc66,0x66cc99,0x00994c,0x4c9973,
+  0x006633,0x33664c,0x00ffbf,0x7fffdf,0x00cc99,0x66ccb3,0x009973,0x4c9986,0x00664c,0x336659,
+  0x00ffff,0x7fffff,0x00cccc,0x66cccc,0x009999,0x4c9999,0x006666,0x336666,0x00bfff,0x7fdfff,
+  0x0099cc,0x66b3cc,0x007399,0x4c8699,0x004c66,0x335966,0x007fff,0x7fbfff,0x0066cc,0x6699cc,
+  0x004c99,0x4c7399,0x003366,0x334c66,0x003fff,0x7f9fff,0x0033cc,0x667fcc,0x002699,0x4c5f99,
+  0x001966,0x333f66,0x0000ff,0x7f7fff,0x0000cc,0x6666cc,0x000099,0x4c4c99,0x000066,0x333366
 ];
 
 function resolveAciColor(colorVal, defaultHex = 0x38bdf8) {
-  if (colorVal === undefined || colorVal === null || colorVal === 256 || colorVal === 0) {
-    return defaultHex;
-  }
+  if (colorVal === undefined || colorVal === null || colorVal === 256 || colorVal === 0) return defaultHex;
   if (typeof colorVal === 'number') {
     const absCol = Math.abs(colorVal);
     if (absCol > 0 && absCol < ACI_COLORS.length) return ACI_COLORS[absCol];
@@ -116,9 +90,6 @@ function resolveAciColor(colorVal, defaultHex = 0x38bdf8) {
   return defaultHex;
 }
 
-// ═══════════════════════════════════════════════════════════
-// 1. INDEXEDDB STORAGE
-// ═══════════════════════════════════════════════════════════
 const DB_NAME = 'VTSoft_3DM_Storage';
 const DB_VERSION = 3;
 const STORE_NAME = 'models';
@@ -146,11 +117,10 @@ async function saveModelToStorage(name, buffer) {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction([STORE_NAME], 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
       const vtsName = name.replace(/\.[^/.]+$/, '') + '.vts';
-      store.put({
+      tx.objectStore(STORE_NAME).put({
         name: vtsName,
-        buffer: buffer,
+        buffer,
         size: (buffer.byteLength / (1024 * 1024)).toFixed(2) + ' MB',
         timestamp: Date.now()
       });
@@ -165,8 +135,7 @@ async function getAllRecentModels() {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction([STORE_NAME], 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
+      const req = tx.objectStore(STORE_NAME).getAll();
       req.onsuccess = () => resolve((req.result || []).sort((a, b) => b.timestamp - a.timestamp));
       req.onerror = () => resolve([]);
     } catch (e) { resolve([]); }
@@ -185,12 +154,9 @@ async function deleteModelFromStorage(name) {
   });
 }
 
-// ═══════════════════════════════════════════════════════════
-// 2. VTS CORE BRIDGE (DELEGATES TO vts-core.js)
-// ═══════════════════════════════════════════════════════════
 function getVtsCore() {
   if (typeof window.VTS_SECURITY_CORE === 'undefined') {
-    throw new Error('vts-core.js module not loaded. Ensure <script src="vts-core.js"></script> is above app.js in index.html.');
+    throw new Error('vts-core.js module not loaded.');
   }
   window.VTS_SECURITY_CORE.authorize('VT@SOFT_CSL_3D_VIEWER');
   return window.VTS_SECURITY_CORE;
@@ -210,30 +176,19 @@ function loadBinaryVTSBuffer(buffer) {
 
     let obj3d;
     if (p.isLineSegments) {
-      const lineMat = new THREE.LineBasicMaterial({ color: p.color, linewidth: 1.5 });
-      obj3d = new THREE.LineSegments(geom, lineMat);
+      obj3d = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: p.color, linewidth: 1.5 }));
     } else {
       geom.computeVertexNormals();
-      const mat = new THREE.MeshStandardMaterial({
-        color: p.color,
-        roughness: 0.35,
-        metalness: 0.25,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: 1,
-        polygonOffsetUnits: 1
-      });
-      obj3d = new THREE.Mesh(geom, mat);
+      obj3d = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
+        color: p.color, roughness: 0.35, metalness: 0.25, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
+      }));
     }
 
     obj3d.userData = {
-      name: p.name,
-      layerName: p.layer,
-      cogWeight: p.cogWeight,
-      cogThickness: p.cogThickness || '',
-      cogDesc: p.cogDesc,
-      originalColor: p.color,
-      trueOriginalColor: p.color
+      name: p.name, layerName: p.layer, cogWeight: p.cogWeight,
+      cogThickness: p.cogThickness || '', cogDesc: p.cogDesc,
+      originalColor: p.color, trueOriginalColor: p.color
     };
 
     modelRoot.add(obj3d);
@@ -245,16 +200,12 @@ function loadBinaryVTSBuffer(buffer) {
   populateColorPalette();
 }
 
-// ═══════════════════════════════════════════════════════════
-// 2B. CADMATIC COG EXCEL SYNC (PARSING DELEGATED TO vts-core.js)
-// ═══════════════════════════════════════════════════════════
 function computeMeshCentroid(mesh) {
   const pos = mesh.geometry && mesh.geometry.attributes && mesh.geometry.attributes.position;
   if (!pos || pos.count === 0) return null;
 
   const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
-  const cb = new THREE.Vector3(), ab = new THREE.Vector3();
-  const centroid = new THREE.Vector3();
+  const cb = new THREE.Vector3(), ab = new THREE.Vector3(), centroid = new THREE.Vector3();
   let totalArea = 0;
 
   const idx = mesh.geometry.index;
@@ -291,21 +242,18 @@ function handleCogExcelUpload(evt) {
   if (!file) return;
 
   if (typeof XLSX === 'undefined') {
-    alert('Excel library (xlsx.full.min.js) not loaded. Please ensure xlsx.full.min.js is in the app folder.');
+    alert('Excel library (xlsx.full.min.js) not loaded.');
     evt.target.value = '';
     return;
   }
 
-  showLoader('Matching all 3D parts with CADMATIC COG Report...');
+  showLoader('Matching 3D parts with CADMATIC COG Report...');
   const reader = new FileReader();
 
   reader.onload = async function(e) {
     try {
-      const data = new Uint8Array(e.target.result);
-      const workbook = XLSX.read(data, { type: 'array' });
-      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-      const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
-
+      const workbook = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+      const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1, defval: '' });
       const cogRecords = getVtsCore().parseCogExcelRows(rows);
 
       const meshCentroids = meshList.map((mesh) => {
@@ -314,9 +262,7 @@ function handleCogExcelUpload(evt) {
       });
 
       let avgMeshY = 0, validMeshCount = 0;
-      meshCentroids.forEach(c => {
-        if (c) { avgMeshY += c.y; validMeshCount++; }
-      });
+      meshCentroids.forEach(c => { if (c) { avgMeshY += c.y; validMeshCount++; } });
       avgMeshY = validMeshCount ? avgMeshY / validMeshCount : 0;
 
       let avgExcelB = 0;
@@ -324,17 +270,14 @@ function handleCogExcelUpload(evt) {
       avgExcelB = avgExcelB / cogRecords.length;
 
       const ySign = (avgMeshY * avgExcelB < 0) ? -1 : 1;
-
       const pairs = [];
+
       meshCentroids.forEach((c, mIdx) => {
         if (!c) return;
         const cy = c.y * ySign;
-
         cogRecords.forEach((rec, rIdx) => {
           const dist = Math.hypot(c.x - rec.cogL, cy - rec.cogB, c.z - rec.cogH);
-          if (dist <= 2000.0) {
-            pairs.push({ mIdx, rIdx, dist });
-          }
+          if (dist <= 2000.0) pairs.push({ mIdx, rIdx, dist });
         });
       });
 
@@ -350,7 +293,6 @@ function handleCogExcelUpload(evt) {
 
         const mesh = meshList[mIdx];
         const rec = cogRecords[rIdx];
-
         mesh.userData.name = rec.partRaw;
         mesh.userData.layerName = rec.panel || 'Default';
         mesh.userData.cogWeight = rec.weight;
@@ -372,7 +314,7 @@ function handleCogExcelUpload(evt) {
       const banner = document.getElementById('cog-prompt-banner');
       if (banner) banner.style.display = 'none';
 
-      alert(`✅ COG Sync Complete!\nExcel Rows: ${cogRecords.length}\nMatched: ${matchedCount} of ${meshList.length} parts\nSaved permanently to .VTS.`);
+      alert(`✅ COG Sync Complete!\nExcel Rows: ${cogRecords.length}\nMatched: ${matchedCount} of ${meshList.length} parts`);
     } catch (err) {
       alert('COG Excel Sync Error:\n' + err.message);
     } finally {
@@ -390,9 +332,6 @@ function handleCogExcelUpload(evt) {
   reader.readAsArrayBuffer(file);
 }
 
-// ═══════════════════════════════════════════════════════════
-// 3. THREE.JS INITIALIZATION (DEFAULT BLACK BACKGROUND)
-// ═══════════════════════════════════════════════════════════
 function initThree() {
   const container = document.getElementById('viewport');
   snapCursorEl = document.getElementById('snap-cursor');
@@ -404,9 +343,7 @@ function initThree() {
   camera.up.set(0, 0, 1);
   camera.position.set(4000, -4000, 3000);
 
-  renderer = new THREE.WebGLRenderer({
-    antialias: true, alpha: false, powerPreference: 'high-performance'
-  });
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   if (THREE.sRGBEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
@@ -452,15 +389,8 @@ function initThree() {
 function initRhino() {
   if (typeof rhino3dm === 'undefined') return;
   const config = { locateFile: (path) => path.endsWith('.wasm') ? './rhino3dm.wasm' : path };
-  rhino3dm(config).then(m => {
-    rhinoModule = m;
-    rhinoReady = true;
-  }).catch(() => {
-    rhino3dm().then(m => {
-      rhinoModule = m;
-      rhinoReady = true;
-    }).catch(console.error);
-  });
+  rhino3dm(config).then(m => { rhinoModule = m; rhinoReady = true; })
+    .catch(() => rhino3dm().then(m => { rhinoModule = m; rhinoReady = true; }).catch(console.error));
 }
 
 async function initOCCT() {
@@ -481,8 +411,7 @@ function updateZoomAdaptiveEdges() {
     return;
   }
 
-  const size = modelBBox.getSize(new THREE.Vector3());
-  const modelDiag = size.length();
+  const modelDiag = modelBBox.getSize(new THREE.Vector3()).length();
   if (modelDiag <= 0) return;
 
   const camDist = camera.position.distanceTo(controls.target);
@@ -512,13 +441,8 @@ function onWindowResize() {
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 
-// ═══════════════════════════════════════════════════════════
-// 4. MODEL LIFECYCLE & ZOOM-ADAPTIVE EDGE OUTLINES
-// ═══════════════════════════════════════════════════════════
 function clearModelScene() {
-  edgeLinesList.forEach(line => {
-    if (line.geometry) line.geometry.dispose();
-  });
+  edgeLinesList.forEach(line => { if (line.geometry) line.geometry.dispose(); });
   edgeLinesList = [];
 
   while (modelRoot.children.length > 0) {
@@ -576,8 +500,7 @@ function buildPartEdgeLines() {
     const pos = m.geometry.attributes.position;
     if (!pos || pos.count > 120000) return;
 
-    const edgesGeom = new THREE.EdgesGeometry(m.geometry, 48);
-    const line = new THREE.LineSegments(edgesGeom, sharedEdgeMaterial);
+    const line = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 48), sharedEdgeMaterial);
     m.add(line);
     edgeLinesList.push(line);
   });
@@ -585,9 +508,7 @@ function buildPartEdgeLines() {
 
 function calibrateModelView() {
   modelBBox.setFromObject(modelRoot);
-  const center = modelBBox.getCenter(new THREE.Vector3());
-  controls.target.copy(center);
-
+  controls.target.copy(modelBBox.getCenter(new THREE.Vector3()));
   buildPartEdgeLines();
   setCameraView('iso');
   hideLoader();
@@ -611,9 +532,6 @@ function updateAutoColorButtonUI() {
   }
 }
 
-// ═══════════════════════════════════════════════════════════
-// CADMATIC .3DD LOADER (PARSING DELEGATED TO vts-core.js)
-// ═══════════════════════════════════════════════════════════
 function load3ddBuffer(textData, fileName) {
   showLoader(`Parsing CADMATIC .3DD: ${fileName}...`);
   clearModelScene();
@@ -627,26 +545,14 @@ function load3ddBuffer(textData, fileName) {
         geom.setAttribute('position', new THREE.Float32BufferAttribute(obj.positions, 3));
         geom.computeVertexNormals();
 
-        const mat = new THREE.MeshStandardMaterial({
-          color: obj.originalHex,
-          roughness: 0.35,
-          metalness: 0.25,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1
-        });
-
-        const mesh = new THREE.Mesh(geom, mat);
+        const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
+          color: obj.originalHex, roughness: 0.35, metalness: 0.25, side: THREE.DoubleSide,
+          polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
+        }));
         mesh.userData = {
-          name: obj.partName,
-          layerName: obj.panelName,
-          cogWeight: obj.cogWeight,
-          cogThickness: obj.cogThickness || '',
-          cogDesc: obj.cogDesc,
-          partType: obj.partType,
-          originalColor: obj.originalHex,
-          trueOriginalColor: obj.originalHex
+          name: obj.partName, layerName: obj.panelName, cogWeight: obj.cogWeight,
+          cogThickness: obj.cogThickness || '', cogDesc: obj.cogDesc, partType: obj.partType,
+          originalColor: obj.originalHex, trueOriginalColor: obj.originalHex
         };
 
         modelRoot.add(mesh);
@@ -663,7 +569,6 @@ function load3ddBuffer(textData, fileName) {
           if (buf) await saveModelToStorage(fileName, buf);
         } catch (e) {}
       }, 250);
-
     } catch (err) {
       alert('CADMATIC .3DD Read Error:\n' + err.message);
     } finally {
@@ -672,21 +577,14 @@ function load3ddBuffer(textData, fileName) {
   }, 40);
 }
 
-// ═══════════════════════════════════════════════════════════
-// 3D DXF LOADER (PRESERVES ORIGINAL DXF COLORS + AUTO-COLOR READY)
-// ═══════════════════════════════════════════════════════════
 function loadDxfBuffer(textData, fileName) {
   showLoader(`Reconstructing CAD Members with Original Colors...`);
   clearModelScene();
 
   setTimeout(() => {
     try {
-      if (typeof DxfParser === 'undefined') {
-        throw new Error('dxf-parser.js library missing. Please link it in index.html.');
-      }
-
-      const parser = new DxfParser();
-      const dxf = parser.parseSync(textData);
+      if (typeof DxfParser === 'undefined') throw new Error('dxf-parser.js library missing.');
+      const dxf = new DxfParser().parseSync(textData);
       if (!dxf) throw new Error('Corrupted or unreadable DXF structure.');
 
       const layerColorMap = {};
@@ -697,11 +595,8 @@ function loadDxfBuffer(textData, fileName) {
       Object.keys(layerTable).forEach(k => {
         const lyr = layerTable[k];
         if (lyr) {
-          if (lyr.color !== undefined) {
-            layerColorMap[k] = resolveAciColor(lyr.color, 0x38bdf8);
-          } else if (lyr.colorIndex !== undefined) {
-            layerColorMap[k] = resolveAciColor(lyr.colorIndex, 0x38bdf8);
-          }
+          if (lyr.color !== undefined) layerColorMap[k] = resolveAciColor(lyr.color, 0x38bdf8);
+          else if (lyr.colorIndex !== undefined) layerColorMap[k] = resolveAciColor(lyr.colorIndex, 0x38bdf8);
         }
       });
 
@@ -709,15 +604,9 @@ function loadDxfBuffer(textData, fileName) {
 
       function getEntityExplicitColor(ent) {
         if (!ent) return null;
-        if (ent.trueColor !== undefined && ent.trueColor > 0) {
-          return ent.trueColor & 0xffffff;
-        }
-        if (ent.color !== undefined && ent.color !== 0 && ent.color !== 256) {
-          return resolveAciColor(ent.color);
-        }
-        if (ent.colorIndex !== undefined && ent.colorIndex !== 0 && ent.colorIndex !== 256) {
-          return resolveAciColor(ent.colorIndex);
-        }
+        if (ent.trueColor !== undefined && ent.trueColor > 0) return ent.trueColor & 0xffffff;
+        if (ent.color !== undefined && ent.color !== 0 && ent.color !== 256) return resolveAciColor(ent.color);
+        if (ent.colorIndex !== undefined && ent.colorIndex !== 0 && ent.colorIndex !== 256) return resolveAciColor(ent.colorIndex);
         return null;
       }
 
@@ -726,19 +615,10 @@ function loadDxfBuffer(textData, fileName) {
           const blkName = ent.name;
           if (dxf.blocks && dxf.blocks[blkName] && dxf.blocks[blkName].entities) {
             const blk = dxf.blocks[blkName];
-            const m = new THREE.Matrix4();
-            const posX = ent.position ? ent.position.x : 0;
-            const posY = ent.position ? ent.position.y : 0;
-            const posZ = ent.position ? (ent.position.z || 0) : 0;
-            const scaleX = ent.xScale || 1;
-            const scaleY = ent.yScale || 1;
-            const scaleZ = ent.zScale || 1;
-            const rotDeg = ent.rotation || 0;
-
-            m.compose(
-              new THREE.Vector3(posX, posY, posZ),
-              new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(rotDeg)),
-              new THREE.Vector3(scaleX, scaleY, scaleZ)
+            const m = new THREE.Matrix4().compose(
+              new THREE.Vector3(ent.position ? ent.position.x : 0, ent.position ? ent.position.y : 0, ent.position ? (ent.position.z || 0) : 0),
+              new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(ent.rotation || 0)),
+              new THREE.Vector3(ent.xScale || 1, ent.yScale || 1, ent.zScale || 1)
             );
 
             const combinedMatrix = transformMatrix ? new THREE.Matrix4().multiplyMatrices(transformMatrix, m) : m;
@@ -776,10 +656,7 @@ function loadDxfBuffer(textData, fileName) {
       }
 
       (dxf.entities || []).forEach(ent => processEntity(ent, null, null, null));
-
-      if (expandedEntities.length === 0) {
-        throw new Error('No renderable 3D entities or frames found in this DXF.');
-      }
+      if (expandedEntities.length === 0) throw new Error('No renderable 3D entities found in this DXF.');
 
       const partBuckets = {};
 
@@ -788,27 +665,17 @@ function loadDxfBuffer(textData, fileName) {
         const explicitCol = getEntityExplicitColor(ent);
         let resolvedColor = 0x38bdf8;
 
-        if (explicitCol !== null) {
-          resolvedColor = explicitCol;
-        } else if (ent._inheritedColor !== null && ent._inheritedColor !== undefined) {
-          resolvedColor = ent._inheritedColor;
-        } else if (layerColorMap[lName] !== undefined) {
-          resolvedColor = layerColorMap[lName];
-        }
+        if (explicitCol !== null) resolvedColor = explicitCol;
+        else if (ent._inheritedColor !== null && ent._inheritedColor !== undefined) resolvedColor = ent._inheritedColor;
+        else if (layerColorMap[lName] !== undefined) resolvedColor = layerColorMap[lName];
 
-        const partKey = ent._blockRefName 
-          ? `BLK_${ent._blockRefName}_${resolvedColor.toString(16)}` 
+        const partKey = ent._blockRefName
+          ? `BLK_${ent._blockRefName}_${resolvedColor.toString(16)}`
           : `LYR_${lName}_${resolvedColor.toString(16)}`;
         const partDisplayName = ent._blockRefName || `${lName}_Member`;
 
         if (!partBuckets[partKey]) {
-          partBuckets[partKey] = {
-            name: partDisplayName,
-            layer: lName,
-            color: resolvedColor,
-            faceCoords: [],
-            lineCoords: []
-          };
+          partBuckets[partKey] = { name: partDisplayName, layer: lName, color: resolvedColor, faceCoords: [], lineCoords: [] };
         }
 
         if (ent.type === '3DFACE' || ent.type === 'SOLID') {
@@ -830,33 +697,18 @@ function loadDxfBuffer(textData, fileName) {
       });
 
       let loadedCount = 0;
-
       Object.keys(partBuckets).forEach(k => {
         const item = partBuckets[k];
-
         if (item.faceCoords.length > 0) {
           const geom = new THREE.BufferGeometry();
           geom.setAttribute('position', new THREE.Float32BufferAttribute(item.faceCoords, 3));
           geom.computeVertexNormals();
 
-          const mat = new THREE.MeshStandardMaterial({
-            color: item.color,
-            roughness: 0.35,
-            metalness: 0.25,
-            side: THREE.DoubleSide,
-            polygonOffset: true,
-            polygonOffsetFactor: 1,
-            polygonOffsetUnits: 1
-          });
-
-          const mesh = new THREE.Mesh(geom, mat);
-          mesh.userData = {
-            name: item.name,
-            layerName: item.layer,
-            originalColor: item.color,
-            trueOriginalColor: item.color
-          };
-
+          const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
+            color: item.color, roughness: 0.35, metalness: 0.25, side: THREE.DoubleSide,
+            polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
+          }));
+          mesh.userData = { name: item.name, layerName: item.layer, originalColor: item.color, trueOriginalColor: item.color };
           modelRoot.add(mesh);
           meshList.push(mesh);
           loadedCount++;
@@ -865,17 +717,8 @@ function loadDxfBuffer(textData, fileName) {
         if (item.lineCoords.length > 0) {
           const geom = new THREE.BufferGeometry();
           geom.setAttribute('position', new THREE.Float32BufferAttribute(item.lineCoords, 3));
-
-          const lineMat = new THREE.LineBasicMaterial({ color: item.color, linewidth: 1.5 });
-          const lineSegments = new THREE.LineSegments(geom, lineMat);
-
-          lineSegments.userData = {
-            name: `${item.name}_Frame`,
-            layerName: item.layer,
-            originalColor: item.color,
-            trueOriginalColor: item.color
-          };
-
+          const lineSegments = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: item.color, linewidth: 1.5 }));
+          lineSegments.userData = { name: `${item.name}_Frame`, layerName: item.layer, originalColor: item.color, trueOriginalColor: item.color };
           modelRoot.add(lineSegments);
           meshList.push(lineSegments);
           loadedCount++;
@@ -894,7 +737,6 @@ function loadDxfBuffer(textData, fileName) {
           if (buf) await saveModelToStorage(fileName, buf);
         } catch (e) {}
       }, 250);
-
     } catch (err) {
       alert('Shipbuilding DXF Read Error:\n' + err.message);
     } finally {
@@ -903,9 +745,6 @@ function loadDxfBuffer(textData, fileName) {
   }, 60);
 }
 
-// ═══════════════════════════════════════════════════════════
-// STEP & IGES LOADER
-// ═══════════════════════════════════════════════════════════
 async function loadStepOrIgesBuffer(buffer, fileName) {
   if (!occtReady || !occtEngine) throw new Error('CAD Module initializing. Please wait...');
 
@@ -916,10 +755,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
     const fileBytes = new Uint8Array(buffer);
     const lowerName = fileName.toLowerCase();
     const isStep = lowerName.endsWith('.step') || lowerName.endsWith('.stp');
-
-    const result = isStep
-      ? occtEngine.ReadStepFile(fileBytes, null)
-      : occtEngine.ReadIgesFile(fileBytes, null);
+    const result = isStep ? occtEngine.ReadStepFile(fileBytes, null) : occtEngine.ReadIgesFile(fileBytes, null);
 
     if (!result || !result.success || !result.meshes || result.meshes.length === 0) {
       throw new Error('Failed to parse CAD file structure or no geometry found.');
@@ -929,44 +765,32 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
       if (!m.attributes || !m.attributes.position || !m.attributes.position.array) return;
 
       let geom = new THREE.BufferGeometry();
-      const posTyped = new Float32Array(m.attributes.position.array);
-      geom.setAttribute('position', new THREE.BufferAttribute(posTyped, 3));
+      geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.attributes.position.array), 3));
 
       if (m.attributes.normal && m.attributes.normal.array) {
-        const normTyped = new Float32Array(m.attributes.normal.array);
-        geom.setAttribute('normal', new THREE.BufferAttribute(normTyped, 3));
+        geom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(m.attributes.normal.array), 3));
       }
 
       if (m.index && m.index.array && m.index.array.length > 0) {
-        const idxTyped = new Uint32Array(m.index.array);
-        geom.setIndex(new THREE.BufferAttribute(idxTyped, 1));
+        geom.setIndex(new THREE.BufferAttribute(new Uint32Array(m.index.array), 1));
         geom = geom.toNonIndexed();
       }
 
       if (!geom.attributes.normal) geom.computeVertexNormals();
 
-      let col = new THREE.Color(0x38bdf8);
-      if (m.color && m.color.length >= 3) {
-        col = new THREE.Color(m.color[0], m.color[1], m.color[2]);
-      }
-
-      const mat = new THREE.MeshStandardMaterial({
-        color: col,
-        roughness: 0.35,
-        metalness: 0.25,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: 1,
-        polygonOffsetUnits: 1
-      });
+      const col = (m.color && m.color.length >= 3)
+        ? new THREE.Color(m.color[0], m.color[1], m.color[2])
+        : new THREE.Color(0x38bdf8);
 
       const hexVal = col.getHex();
-      const mesh = new THREE.Mesh(geom, mat);
+      const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
+        color: col, roughness: 0.35, metalness: 0.25, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
+      }));
       mesh.userData = {
         name: m.name || `CAD_Part_${idx + 1}`,
         layerName: isStep ? 'STEP_Body' : 'IGES_Surface',
-        originalColor: hexVal,
-        trueOriginalColor: hexVal
+        originalColor: hexVal, trueOriginalColor: hexVal
       };
 
       modelRoot.add(mesh);
@@ -985,7 +809,6 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
         if (buf) await saveModelToStorage(fileName, buf);
       } catch (e) {}
     }, 200);
-
   } catch (err) {
     alert('CAD Read Error:\n' + err.message);
   } finally {
@@ -993,9 +816,6 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
   }
 }
 
-// ═══════════════════════════════════════════════════════════
-// RHINO 3DM LOADER
-// ═══════════════════════════════════════════════════════════
 function loadRhinoDoc(doc, originalFileName) {
   try {
     clearModelScene();
@@ -1083,34 +903,22 @@ function loadRhinoDoc(doc, originalFileName) {
           }
           if (!resolvedColor) resolvedColor = new THREE.Color(0x3b82f6);
 
-          const material = new THREE.MeshStandardMaterial({
-            color: resolvedColor, 
-            roughness: 0.35, 
-            metalness: 0.25, 
-            side: THREE.DoubleSide,
-            polygonOffset: true,
-            polygonOffsetFactor: 1,
-            polygonOffsetUnits: 1
-          });
-          const threeMesh = new THREE.Mesh(threeGeom, material);
+          const threeMesh = new THREE.Mesh(threeGeom, new THREE.MeshStandardMaterial({
+            color: resolvedColor, roughness: 0.35, metalness: 0.25, side: THREE.DoubleSide,
+            polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
+          }));
 
           const hexVal = resolvedColor.getHex();
-          const rawPartName = attr ? (attr.name || `Unit_Part_${i + 1}`) : `Unit_Part_${i + 1}`;
           threeMesh.userData = {
-            name: rawPartName,
-            layerName: (attr && attr.layerIndex !== undefined)
-              ? (layerNameMap[attr.layerIndex] || `Layer ${attr.layerIndex}`)
-              : 'Default',
-            originalColor: hexVal,
-            trueOriginalColor: hexVal
+            name: attr ? (attr.name || `Unit_Part_${i + 1}`) : `Unit_Part_${i + 1}`,
+            layerName: (attr && attr.layerIndex !== undefined) ? (layerNameMap[attr.layerIndex] || `Layer ${attr.layerIndex}`) : 'Default',
+            originalColor: hexVal, trueOriginalColor: hexVal
           };
 
           modelRoot.add(threeMesh);
           meshList.push(threeMesh);
         }
-      } catch (objErr) {
-        console.warn('Skipped object', i, objErr);
-      }
+      } catch (objErr) {}
     }
 
     if (meshList.length === 0) {
@@ -1147,9 +955,7 @@ function convertRhinoMeshToThree(rMesh) {
   const positions = [];
   for (let i = 0; i < faces.count; i++) {
     const face = faces.get(i);
-    const pA = vertices.get(face[0]);
-    const pB = vertices.get(face[1]);
-    const pC = vertices.get(face[2]);
+    const pA = vertices.get(face[0]), pB = vertices.get(face[1]), pC = vertices.get(face[2]);
     positions.push(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], pC[0], pC[1], pC[2]);
     if (face[2] !== face[3]) {
       const pD = vertices.get(face[3]);
@@ -1160,22 +966,13 @@ function convertRhinoMeshToThree(rMesh) {
   return geom;
 }
 
-// ═══════════════════════════════════════════════════════════
-// 5. CAMERA PRESETS & NAVIGATION MODES (ORBIT / PIVOT / LOOK)
-// ═══════════════════════════════════════════════════════════
 function showTemporaryPivotPin(worldPos) {
-  if (pivotIndicatorPin) {
-    pointMarkersGroup.remove(pivotIndicatorPin);
-    pivotIndicatorPin = null;
-  }
+  if (pivotIndicatorPin) { pointMarkersGroup.remove(pivotIndicatorPin); pivotIndicatorPin = null; }
   if (pivotIndicatorTimer) clearTimeout(pivotIndicatorTimer);
 
   pivotIndicatorPin = createScreenSpacePin(worldPos, 0x10b981);
   pivotIndicatorTimer = setTimeout(() => {
-    if (pivotIndicatorPin) {
-      pointMarkersGroup.remove(pivotIndicatorPin);
-      pivotIndicatorPin = null;
-    }
+    if (pivotIndicatorPin) { pointMarkersGroup.remove(pivotIndicatorPin); pivotIndicatorPin = null; }
   }, 1200);
 }
 
@@ -1184,9 +981,7 @@ function findCenterScreenHitPoint() {
   if (visibleMeshes.length === 0) return null;
 
   const raycaster = new THREE.Raycaster();
-  const sampleCoords = [
-    [0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12]
-  ];
+  const sampleCoords = [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12]];
   for (let i = 0; i < sampleCoords.length; i++) {
     raycaster.setFromCamera(new THREE.Vector2(sampleCoords[i][0], sampleCoords[i][1]), camera);
     const hits = raycaster.intersectObjects(visibleMeshes, false);
@@ -1202,36 +997,23 @@ function setNavigationMode(mode) {
   if (mode === 'orbit') {
     controls.rotateSpeed = 0.65;
     if (!modelBBox.isEmpty()) controls.target.copy(modelBBox.getCenter(new THREE.Vector3()));
-    if (btnNav) {
-      btnNav.innerText = 'ORBIT';
-      btnNav.classList.remove('active-freeze', 'active-xray');
-    }
+    if (btnNav) { btnNav.innerText = 'ORBIT'; btnNav.classList.remove('active-freeze', 'active-xray'); }
   } else if (mode === 'pivot') {
     controls.rotateSpeed = 0.65;
     const hitPt = findCenterScreenHitPoint();
-    if (hitPt) {
-      controls.target.copy(hitPt);
-      showTemporaryPivotPin(hitPt);
-    } else {
+    if (hitPt) { controls.target.copy(hitPt); showTemporaryPivotPin(hitPt); }
+    else {
       const fwd = new THREE.Vector3();
       camera.getWorldDirection(fwd);
       controls.target.copy(camera.position).addScaledVector(fwd, 1500);
     }
-    if (btnNav) {
-      btnNav.innerText = 'PIVOT';
-      btnNav.classList.remove('active-freeze');
-      btnNav.classList.add('active-xray');
-    }
+    if (btnNav) { btnNav.innerText = 'PIVOT'; btnNav.classList.remove('active-freeze'); btnNav.classList.add('active-xray'); }
   } else if (mode === 'look') {
     const fwd = new THREE.Vector3();
     camera.getWorldDirection(fwd);
     controls.target.copy(camera.position).addScaledVector(fwd, 10);
     controls.rotateSpeed = -0.35;
-    if (btnNav) {
-      btnNav.innerText = 'LOOK';
-      btnNav.classList.remove('active-xray');
-      btnNav.classList.add('active-freeze');
-    }
+    if (btnNav) { btnNav.innerText = 'LOOK'; btnNav.classList.remove('active-xray'); btnNav.classList.add('active-freeze'); }
   }
 
   controls.update();
@@ -1246,10 +1028,7 @@ function setCameraView(preset) {
     navMode = 'orbit';
     controls.rotateSpeed = 0.65;
     const btnNav = document.getElementById('btn-freeze-orbit');
-    if (btnNav) {
-      btnNav.innerText = 'ORBIT';
-      btnNav.classList.remove('active-freeze', 'active-xray');
-    }
+    if (btnNav) { btnNav.innerText = 'ORBIT'; btnNav.classList.remove('active-freeze', 'active-xray'); }
   }
 
   const center = bbox.getCenter(new THREE.Vector3());
@@ -1258,27 +1037,15 @@ function setCameraView(preset) {
 
   controls.target.copy(center);
 
-  if (preset === 'top') {
-    camera.position.set(center.x, center.y, center.z + d);
-    camera.up.set(0, 1, 0);
-  } else if (preset === 'side') {
-    camera.position.set(center.x, center.y - d, center.z);
-    camera.up.set(0, 0, 1);
-  } else if (preset === 'front') {
-    camera.position.set(center.x + d, center.y, center.z);
-    camera.up.set(0, 0, 1);
-  } else if (preset === 'iso') {
-    camera.up.set(0, 0, 1);
-    camera.position.set(center.x + d * 0.85, center.y - d * 0.85, center.z + d * 0.75);
-  }
+  if (preset === 'top') { camera.position.set(center.x, center.y, center.z + d); camera.up.set(0, 1, 0); }
+  else if (preset === 'side') { camera.position.set(center.x, center.y - d, center.z); camera.up.set(0, 0, 1); }
+  else if (preset === 'front') { camera.position.set(center.x + d, center.y, center.z); camera.up.set(0, 0, 1); }
+  else if (preset === 'iso') { camera.up.set(0, 0, 1); camera.position.set(center.x + d * 0.85, center.y - d * 0.85, center.z + d * 0.75); }
 
   camera.lookAt(center);
   controls.update();
 }
 
-// ═══════════════════════════════════════════════════════════
-// 6. CRISP CIRCULAR PINS & TRUE SHARP-EDGE CAD OSNAP
-// ═══════════════════════════════════════════════════════════
 function getPinTexture() {
   if (_pinTexture) return _pinTexture;
   const c = document.createElement('canvas');
@@ -1309,22 +1076,14 @@ function createScreenSpacePin(worldPos, colorHex = 0x0284c7) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute([worldPos.x, worldPos.y, worldPos.z], 3));
   const dpr = renderer ? renderer.getPixelRatio() : 1;
-  const mat = new THREE.PointsMaterial({
-    color: colorHex,
-    map: getPinTexture(),
-    size: PIN_SIZE_CSS * dpr,
-    sizeAttenuation: false,
-    transparent: true,
-    alphaTest: 0.15,
-    depthTest: false
-  });
-  const point = new THREE.Points(geom, mat);
+  const point = new THREE.Points(geom, new THREE.PointsMaterial({
+    color: colorHex, map: getPinTexture(), size: PIN_SIZE_CSS * dpr,
+    sizeAttenuation: false, transparent: true, alphaTest: 0.15, depthTest: false
+  }));
   pointMarkersGroup.add(point);
   return point;
 }
 
-// Extracts and caches ONLY true sharp feature edges (dihedral >= 28°) & sharp corners,
-// completely ignoring flat internal triangulation diagonals that cause false snaps.
 function getSharpSnapData(m) {
   if (!m || !m.geometry) return null;
   if (m.userData._sharpSnapCache) return m.userData._sharpSnapCache;
@@ -1337,9 +1096,7 @@ function getSharpSnapData(m) {
   } else if (m.isMesh) {
     const eg = new THREE.EdgesGeometry(m.geometry, 28);
     const posAttr = eg.attributes && eg.attributes.position;
-    if (posAttr && posAttr.count >= 2) {
-      edgeArray = new Float32Array(posAttr.array);
-    }
+    if (posAttr && posAttr.count >= 2) edgeArray = new Float32Array(posAttr.array);
     eg.dispose();
   }
 
@@ -1359,10 +1116,7 @@ function getSharpSnapData(m) {
     }
   }
 
-  m.userData._sharpSnapCache = {
-    edges: edgeArray,
-    corners: new Float32Array(cornerList)
-  };
+  m.userData._sharpSnapCache = { edges: edgeArray, corners: new Float32Array(cornerList) };
   return m.userData._sharpSnapCache;
 }
 
@@ -1371,12 +1125,8 @@ function findMagneticSnapPoint(screenX, screenY) {
   const relX = screenX - rect.left;
   const relY = screenY - rect.top;
 
-  const mouse = new THREE.Vector2(
-    (relX / rect.width) * 2 - 1,
-    -(relY / rect.height) * 2 + 1
-  );
   const raycaster = new THREE.Raycaster();
-  raycaster.setFromCamera(mouse, camera);
+  raycaster.setFromCamera(new THREE.Vector2((relX / rect.width) * 2 - 1, -(relY / rect.height) * 2 + 1), camera);
 
   const visibleMeshes = meshList.filter(m => m.visible);
   if (visibleMeshes.length === 0) return null;
@@ -1385,7 +1135,6 @@ function findMagneticSnapPoint(screenX, screenY) {
   const primaryHit = hits.length > 0 ? hits[0] : null;
   const frontHitDist = primaryHit ? primaryHit.distance : Infinity;
 
-  // Gather front-facing candidate meshes (hit meshes + outer silhouette meshes near cursor ray)
   const candidateMeshes = [];
   const addedSet = new Set();
 
@@ -1397,7 +1146,6 @@ function findMagneticSnapPoint(screenX, screenY) {
     }
   }
 
-  // Also check meshes whose bounding sphere is near the ray (allows snapping to outer silhouette edges)
   const worldSphere = new THREE.Sphere();
   const modelSize = !modelBBox.isEmpty() ? modelBBox.getSize(new THREE.Vector3()).length() : 5000;
   const rayMargin = Math.max(modelSize * 0.015, 25);
@@ -1415,22 +1163,12 @@ function findMagneticSnapPoint(screenX, screenY) {
     }
   }
 
-  const CORNER_MAX_PX = 20;
-  const EDGE_MAX_PX = 16;
+  const CORNER_MAX_PX = 20, EDGE_MAX_PX = 16;
+  let bestCornerScore = CORNER_MAX_PX, bestCornerPt = null, bestCornerObj = null;
+  let bestEdgeScore = EDGE_MAX_PX, bestEdgePt = null, bestEdgeObj = null;
 
-  let bestCornerScore = CORNER_MAX_PX;
-  let bestCornerPt = null;
-  let bestCornerObj = null;
-
-  let bestEdgeScore = EDGE_MAX_PX;
-  let bestEdgePt = null;
-  let bestEdgeObj = null;
-
-  const vA = new THREE.Vector3();
-  const vB = new THREE.Vector3();
-  const vProj = new THREE.Vector3();
-  const ptOnRay = new THREE.Vector3();
-  const ptOnSeg = new THREE.Vector3();
+  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vProj = new THREE.Vector3();
+  const ptOnRay = new THREE.Vector3(), ptOnSeg = new THREE.Vector3();
 
   for (let mIdx = 0; mIdx < candidateMeshes.length; mIdx++) {
     const m = candidateMeshes[mIdx];
@@ -1441,58 +1179,36 @@ function findMagneticSnapPoint(screenX, screenY) {
     const matW = m.matrixWorld;
     const isPrimaryObj = primaryHit && (m === primaryHit.object);
 
-    // 1. Evaluate True Sharp Corners
     const corners = snapData.corners;
     for (let i = 0; i < corners.length; i += 3) {
       vA.set(corners[i], corners[i + 1], corners[i + 2]).applyMatrix4(matW);
-      const camDist = camera.position.distanceTo(vA);
-
-      // Ignore corners hidden well behind the front-most hit surface
-      if (isFinite(frontHitDist) && camDist > frontHitDist + 35) continue;
+      if (isFinite(frontHitDist) && camera.position.distanceTo(vA) > frontHitDist + 35) continue;
 
       vProj.copy(vA).project(camera);
       if (vProj.z < -1 || vProj.z > 1) continue;
 
-      const sx = ((vProj.x + 1) * rect.width) * 0.5;
-      const sy = ((-vProj.y + 1) * rect.height) * 0.5;
-      const pxDist = Math.hypot(sx - relX, sy - relY);
-
+      const pxDist = Math.hypot(((vProj.x + 1) * rect.width) * 0.5 - relX, ((-vProj.y + 1) * rect.height) * 0.5 - relY);
       if (pxDist < CORNER_MAX_PX) {
         const score = pxDist - (isPrimaryObj ? 1.5 : 0);
-        if (score < bestCornerScore) {
-          bestCornerScore = score;
-          bestCornerPt = vA.clone();
-          bestCornerObj = m;
-        }
+        if (score < bestCornerScore) { bestCornerScore = score; bestCornerPt = vA.clone(); bestCornerObj = m; }
       }
     }
 
-    // 2. Evaluate True Sharp Feature Edges (Perspective-Accurate Ray-to-Segment)
     const edges = snapData.edges;
     for (let i = 0; i < edges.length; i += 6) {
       vA.set(edges[i], edges[i + 1], edges[i + 2]).applyMatrix4(matW);
       vB.set(edges[i + 3], edges[i + 4], edges[i + 5]).applyMatrix4(matW);
 
       raycaster.ray.distanceSqToSegment(vA, vB, ptOnRay, ptOnSeg);
-      const camDist = camera.position.distanceTo(ptOnSeg);
-
-      // Ignore back-side edges occluded behind the front surface
-      if (isFinite(frontHitDist) && camDist > frontHitDist + 35) continue;
+      if (isFinite(frontHitDist) && camera.position.distanceTo(ptOnSeg) > frontHitDist + 35) continue;
 
       vProj.copy(ptOnSeg).project(camera);
       if (vProj.z < -1 || vProj.z > 1) continue;
 
-      const sx = ((vProj.x + 1) * rect.width) * 0.5;
-      const sy = ((-vProj.y + 1) * rect.height) * 0.5;
-      const pxDist = Math.hypot(sx - relX, sy - relY);
-
+      const pxDist = Math.hypot(((vProj.x + 1) * rect.width) * 0.5 - relX, ((-vProj.y + 1) * rect.height) * 0.5 - relY);
       if (pxDist < EDGE_MAX_PX) {
         const score = pxDist - (isPrimaryObj ? 1.2 : 0);
-        if (score < bestEdgeScore) {
-          bestEdgeScore = score;
-          bestEdgePt = ptOnSeg.clone();
-          bestEdgeObj = m;
-        }
+        if (score < bestEdgeScore) { bestEdgeScore = score; bestEdgePt = ptOnSeg.clone(); bestEdgeObj = m; }
       }
     }
   }
@@ -1509,42 +1225,12 @@ function findMagneticSnapPoint(screenX, screenY) {
     return null;
   };
 
-  if (bestCornerPt) {
-    return {
-      point: bestCornerPt,
-      object: bestCornerObj,
-      faceNormal: getHitNormal(bestCornerObj),
-      snapType: 'corner',
-      isCorner: true
-    };
-  }
-
-  if (bestEdgePt) {
-    return {
-      point: bestEdgePt,
-      object: bestEdgeObj,
-      faceNormal: getHitNormal(bestEdgeObj),
-      snapType: 'edge',
-      isCorner: false
-    };
-  }
-
-  if (primaryHit) {
-    return {
-      point: primaryHit.point.clone(),
-      object: primaryHit.object,
-      faceNormal: getHitNormal(primaryHit.object),
-      snapType: 'surface',
-      isCorner: false
-    };
-  }
-
+  if (bestCornerPt) return { point: bestCornerPt, object: bestCornerObj, faceNormal: getHitNormal(bestCornerObj), snapType: 'corner', isCorner: true };
+  if (bestEdgePt) return { point: bestEdgePt, object: bestEdgeObj, faceNormal: getHitNormal(bestEdgeObj), snapType: 'edge', isCorner: false };
+  if (primaryHit) return { point: primaryHit.point.clone(), object: primaryHit.object, faceNormal: getHitNormal(primaryHit.object), snapType: 'surface', isCorner: false };
   return null;
 }
 
-// ═══════════════════════════════════════════════════════════
-// HOLD RING & HIGH-DPI MAGNIFIER LOUPE ENGINE
-// ═══════════════════════════════════════════════════════════
 function hideHoldRing() {
   if (ringTimer) { clearTimeout(ringTimer); ringTimer = null; }
   if (holdRingEl) holdRingEl.style.display = 'none';
@@ -1590,12 +1276,15 @@ function requestLoupeUpdate() {
 }
 
 function renderLoupe(screenX, screenY) {
-  if (!isInspectingLoupe) return;
+  if (!isInspectingLoupe || !renderer || !scene || !camera) return;
   const loupeEl = document.getElementById('magnifier-loupe');
   const loupeCanvas = document.getElementById('loupe-canvas');
   if (!loupeEl || !loupeCanvas) return;
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  const dpr = renderer.getPixelRatio();
   const back = Math.round(LOUPE_CSS * dpr);
   if (loupeCanvas.width !== back) {
     loupeCanvas.width = back;
@@ -1611,34 +1300,52 @@ function renderLoupe(screenX, screenY) {
   loupeEl.style.top = `${Math.max(screenY - 120, 80)}px`;
   loupeEl.style.display = 'block';
 
-  ctx.fillStyle = isDarkMode ? '#000000' : '#f1f5f9';
-  ctx.fillRect(0, 0, back, back);
-
   const snap = findMagneticSnapPoint(screenX, screenY);
-  if (!snap) return;
-  activeSnappedPoint = snap;
+  activeSnappedPoint = snap || null;
 
-  const p = snap.point.clone().project(camera);
-  const rw = renderer.domElement.width;
+  let cxCss = screenX - rect.left;
+  let cyCss = screenY - rect.top;
+  if (snap) {
+    const p = snap.point.clone().project(camera);
+    cxCss = (p.x * 0.5 + 0.5) * rect.width;
+    cyCss = (-p.y * 0.5 + 0.5) * rect.height;
+  }
+
+  const vpCss = Math.min(LOUPE_CSS, rect.width, rect.height);
+  const vpPhys = Math.round(vpCss * dpr);
+  const subCss = vpCss / LOUPE_OPTICAL_ZOOM;
   const rh = renderer.domElement.height;
-  const cx = (p.x * 0.5 + 0.5) * rw;
-  const cy = (-p.y * 0.5 + 0.5) * rh;
-  const scale = back / LOUPE_SRC_PX;
 
-  let sx = cx - LOUPE_SRC_PX / 2, sy = cy - LOUPE_SRC_PX / 2;
-  let sw = LOUPE_SRC_PX, sh = LOUPE_SRC_PX;
-  let dx = 0, dy = 0;
-  if (sx < 0) { dx = -sx * scale; sw += sx; sx = 0; }
-  if (sy < 0) { dy = -sy * scale; sh += sy; sy = 0; }
-  if (sx + sw > rw) sw = rw - sx;
-  if (sy + sh > rh) sh = rh - sy;
+  let prevEdgeVis = false, prevEdgeOp = 0.24, prevEdgeCol = 0x94a3b8;
+  if (sharedEdgeMaterial && edgeLinesList.length > 0) {
+    prevEdgeVis = sharedEdgeMaterial.visible;
+    prevEdgeOp = sharedEdgeMaterial.opacity;
+    prevEdgeCol = sharedEdgeMaterial.color.getHex();
+    sharedEdgeMaterial.visible = true;
+    sharedEdgeMaterial.opacity = 0.85;
+    sharedEdgeMaterial.color.setHex(isDarkMode ? 0xf8fafc : 0x0f172a);
+  }
 
   try {
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, vpCss, vpCss);
+    renderer.setViewport(0, 0, vpCss, vpCss);
+    camera.setViewOffset(rect.width, rect.height, cxCss - subCss * 0.5, cyCss - subCss * 0.5, subCss, subCss);
     renderer.render(scene, camera);
-    if (sw > 0 && sh > 0) {
-      ctx.drawImage(renderer.domElement, sx, sy, sw, sh, dx, dy, sw * scale, sh * scale);
+    ctx.clearRect(0, 0, back, back);
+    ctx.drawImage(renderer.domElement, 0, rh - vpPhys, vpPhys, vpPhys, 0, 0, back, back);
+  } catch (e) {
+  } finally {
+    camera.clearViewOffset();
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, rect.width, rect.height);
+    if (sharedEdgeMaterial && edgeLinesList.length > 0) {
+      sharedEdgeMaterial.visible = prevEdgeVis;
+      sharedEdgeMaterial.opacity = prevEdgeOp;
+      sharedEdgeMaterial.color.setHex(prevEdgeCol);
     }
-  } catch (e) {}
+    renderer.render(scene, camera);
+  }
 
   const c = back / 2, u = dpr;
   const arm = 18 * u, gap = 9 * u;
@@ -1656,24 +1363,26 @@ function renderLoupe(screenX, screenY) {
     ctx.stroke();
   });
 
-  const symCol = snap.snapType === 'corner' ? '#10b981' : snap.snapType === 'edge' ? '#0284c7' : '#f59e0b';
-  [[isDarkMode ? '#000000' : '#ffffff', 4.5 * u], [symCol, 2.3 * u]].forEach(([col, w]) => {
-    ctx.strokeStyle = col;
-    ctx.lineWidth = w;
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    if (snap.snapType === 'corner') {
-      ctx.rect(c - 6 * u, c - 6 * u, 12 * u, 12 * u);
-    } else if (snap.snapType === 'edge') {
-      ctx.moveTo(c, c - 7 * u);
-      ctx.lineTo(c + 7 * u, c + 6 * u);
-      ctx.lineTo(c - 7 * u, c + 6 * u);
-      ctx.closePath();
-    } else {
-      ctx.arc(c, c, 4.5 * u, 0, Math.PI * 2);
-    }
-    ctx.stroke();
-  });
+  if (snap) {
+    const symCol = snap.snapType === 'corner' ? '#10b981' : snap.snapType === 'edge' ? '#0284c7' : '#f59e0b';
+    [[isDarkMode ? '#000000' : '#ffffff', 4.5 * u], [symCol, 2.3 * u]].forEach(([col, w]) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = w;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (snap.snapType === 'corner') {
+        ctx.rect(c - 6 * u, c - 6 * u, 12 * u, 12 * u);
+      } else if (snap.snapType === 'edge') {
+        ctx.moveTo(c, c - 7 * u);
+        ctx.lineTo(c + 7 * u, c + 6 * u);
+        ctx.lineTo(c - 7 * u, c + 6 * u);
+        ctx.closePath();
+      } else {
+        ctx.arc(c, c, 4.5 * u, 0, Math.PI * 2);
+      }
+      ctx.stroke();
+    });
+  }
   ctx.restore();
 }
 
@@ -1684,9 +1393,6 @@ function hideLoupe() {
   if (loupeEl) loupeEl.style.display = 'none';
 }
 
-// ═══════════════════════════════════════════════════════════
-// 7. COLOR PALETTE CONTROLLER + AUTO-COLOR TOGGLE BUTTON
-// ═══════════════════════════════════════════════════════════
 function populateColorPalette() {
   const dotsContainer = document.getElementById('model-color-dots');
   if (!dotsContainer) return;
@@ -1754,11 +1460,8 @@ function setupColorPaletteEvents() {
     });
 
     const dotsContainer = document.getElementById('model-color-dots');
-    if (dotsContainer && dotsContainer.parentNode === drawer) {
-      dotsContainer.insertAdjacentElement('afterend', autoBtn);
-    } else {
-      drawer.appendChild(autoBtn);
-    }
+    if (dotsContainer && dotsContainer.parentNode === drawer) dotsContainer.insertAdjacentElement('afterend', autoBtn);
+    else drawer.appendChild(autoBtn);
   }
 
   document.querySelectorAll('.swatch-btn').forEach(btn => {
@@ -1787,10 +1490,6 @@ function setupColorPaletteEvents() {
   });
 }
 
-// ═══════════════════════════════════════════════════════════
-// 8. PROFILE, GRAPHICS QUALITY & 4-STAGE MODE CYCLE
-//    0: MODE (Normal) -> 1: X-RAY -> 2: SHELL -> 3: STRUCT
-// ═══════════════════════════════════════════════════════════
 function setMeshTransparency(m, isTransparent, opacityVal) {
   if (!m || !m.material) return;
   m.material.transparent = isTransparent;
@@ -1812,73 +1511,32 @@ function applyXrayStage(stage) {
   const hasBothGroups = shellMeshes.length > 0 && structureMeshes.length > 0;
 
   if (stage === 0) {
-    // 0: Normal Solid Model -> Button shows "MODE"
-    meshList.forEach(m => {
-      m.visible = true;
-      setMeshTransparency(m, false, 1.0);
-    });
-    if (btnXray) {
-      btnXray.innerText = 'MODE';
-      btnXray.classList.remove('active-xray');
-    }
+    meshList.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
+    if (btnXray) { btnXray.innerText = 'MODE'; btnXray.classList.remove('active-xray'); }
   } else if (stage === 1) {
-    // 1st Tap: X-RAY (Outer shell & top deck plates transparent, internal structure solid)
     if (hasBothGroups) {
-      shellMeshes.forEach(m => {
-        m.visible = true;
-        setMeshTransparency(m, true, 0.22);
-      });
-      structureMeshes.forEach(m => {
-        m.visible = true;
-        setMeshTransparency(m, false, 1.0);
-      });
+      shellMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, true, 0.22); });
+      structureMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
     } else {
-      meshList.forEach(m => {
-        m.visible = true;
-        setMeshTransparency(m, true, 0.35);
-      });
+      meshList.forEach(m => { m.visible = true; setMeshTransparency(m, true, 0.35); });
     }
-    if (btnXray) {
-      btnXray.innerText = 'X-RAY';
-      btnXray.classList.add('active-xray');
-    }
+    if (btnXray) { btnXray.innerText = 'X-RAY'; btnXray.classList.add('active-xray'); }
   } else if (stage === 2) {
-    // 2nd Tap: SHELL (Show ONLY outer shell & top deck plates)
-    if (!hasBothGroups) {
-      applyXrayStage(0);
-      return;
-    }
-    shellMeshes.forEach(m => {
-      m.visible = true;
-      setMeshTransparency(m, false, 1.0);
-    });
+    if (!hasBothGroups) { applyXrayStage(0); return; }
+    shellMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
     structureMeshes.forEach(m => { m.visible = false; });
-    if (btnXray) {
-      btnXray.innerText = 'SHELL';
-      btnXray.classList.add('active-xray');
-    }
+    if (btnXray) { btnXray.innerText = 'SHELL'; btnXray.classList.add('active-xray'); }
   } else if (stage === 3) {
-    // 3rd Tap: STRUCT (Hide outer shell & top deck plates, show ONLY internal structure)
-    if (!hasBothGroups) {
-      applyXrayStage(0);
-      return;
-    }
+    if (!hasBothGroups) { applyXrayStage(0); return; }
     shellMeshes.forEach(m => { m.visible = false; });
-    structureMeshes.forEach(m => {
-      m.visible = true;
-      setMeshTransparency(m, false, 1.0);
-    });
-    if (btnXray) {
-      btnXray.innerText = 'STRUCT';
-      btnXray.classList.add('active-xray');
-    }
+    structureMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
+    if (btnXray) { btnXray.innerText = 'STRUCT'; btnXray.classList.add('active-xray'); }
   }
 }
 
 function cycleXrayMode() {
   if (meshList.length === 0) return;
-  const nextStage = (xrayStage + 1) % 4;
-  applyXrayStage(nextStage);
+  applyXrayStage((xrayStage + 1) % 4);
 }
 
 function applyQualityProfile(profile) {
@@ -1906,23 +1564,13 @@ function applyQualityProfile(profile) {
 function applyCurrentProfileToMeshes() {
   meshList.forEach(m => {
     if (!m.material) return;
-    if (activeProfile === 'LITE') {
-      m.material.roughness = 0.5;
-      m.material.metalness = 0.1;
-    } else {
-      m.material.roughness = 0.35;
-      m.material.metalness = 0.25;
-    }
+    m.material.roughness = activeProfile === 'LITE' ? 0.5 : 0.35;
+    m.material.metalness = activeProfile === 'LITE' ? 0.1 : 0.25;
     m.material.needsUpdate = true;
   });
-  if (xrayStage > 0) {
-    applyXrayStage(xrayStage);
-  }
+  if (xrayStage > 0) applyXrayStage(xrayStage);
 }
 
-// ═══════════════════════════════════════════════════════════
-// 9. COMPLETE MEASUREMENT & CALIPER LOGIC + ORBIT LOCK TOGGLE
-// ═══════════════════════════════════════════════════════════
 function setupMeasurementLockButtons() {
   ['measure-panel', 'coords-panel', 'girth-panel', 'angle-panel'].forEach(panelId => {
     const panel = document.getElementById(panelId);
@@ -1942,11 +1590,8 @@ function setupMeasurementLockButtons() {
     });
 
     const clearBtn = panel.querySelector('button');
-    if (clearBtn && clearBtn.parentNode) {
-      clearBtn.insertAdjacentElement('afterend', btn);
-    } else {
-      panel.appendChild(btn);
-    }
+    if (clearBtn && clearBtn.parentNode) clearBtn.insertAdjacentElement('afterend', btn);
+    else panel.appendChild(btn);
   });
 }
 
@@ -1969,9 +1614,7 @@ function syncAllLockButtonsUI() {
 function registerMeasurementPoint(worldPt) {
   if (measurePoints.length >= 2) clearMeasurements();
   measurePoints.push(worldPt);
-
-  const pin = createScreenSpacePin(worldPt, 0x0284c7);
-  pinMarkers.push(pin);
+  pinMarkers.push(createScreenSpacePin(worldPt, 0x0284c7));
 
   if (measurePoints.length === 1) {
     const p1Disp = document.getElementById('p1-coords-display');
@@ -1980,9 +1623,10 @@ function registerMeasurementPoint(worldPt) {
     const p2Disp = document.getElementById('p2-coords-display');
     if (p2Disp) p2Disp.innerText = `P2: [${worldPt.x.toFixed(1)}, ${worldPt.y.toFixed(1)}, ${worldPt.z.toFixed(1)}]`;
 
-    const lineGeom = new THREE.BufferGeometry().setFromPoints(measurePoints);
-    const lineMat = new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 2, depthTest: false });
-    measureLine = new THREE.Line(lineGeom, lineMat);
+    measureLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(measurePoints),
+      new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 2, depthTest: false })
+    );
     scene.add(measureLine);
 
     const [p1, p2] = measurePoints;
@@ -2034,41 +1678,26 @@ function jumpToInputCoordinates() {
   controls.update();
 }
 
-// ═══════════════════════════════════════════════════════════
-// 10. GIRTH (DELEGATED TO vts-core.js) & ANGLE FINDER
-// ═══════════════════════════════════════════════════════════
 function registerGirthPoint(worldPt, meshObj, faceNormal = null) {
   if (girthPoints.length >= 2) clearGirthMeasurement();
-  girthPoints.push({
-    pt: worldPt.clone(),
-    mesh: meshObj,
-    faceNormal: faceNormal ? faceNormal.clone() : null
-  });
-
-  const pin = createScreenSpacePin(worldPt, 0xd97706);
-  girthMarkers.push(pin);
+  girthPoints.push({ pt: worldPt.clone(), mesh: meshObj, faceNormal: faceNormal ? faceNormal.clone() : null });
+  girthMarkers.push(createScreenSpacePin(worldPt, 0xd97706));
 
   if (girthPoints.length === 2) {
     const res = getVtsCore().computeSectionGirth({
-      p1: girthPoints[0].pt,
-      p2: girthPoints[1].pt,
-      mesh1: girthPoints[0].mesh,
-      mesh2: girthPoints[1].mesh,
-      n1: girthPoints[0].faceNormal,
-      n2: girthPoints[1].faceNormal,
-      camera,
-      modelBBox
+      p1: girthPoints[0].pt, p2: girthPoints[1].pt,
+      mesh1: girthPoints[0].mesh, mesh2: girthPoints[1].mesh,
+      n1: girthPoints[0].faceNormal, n2: girthPoints[1].faceNormal,
+      camera, modelBBox
     });
 
     document.getElementById('val-girth-chord').innerText = res.chordDist.toFixed(1) + ' mm';
-
-    const gGeom = new THREE.BufferGeometry().setFromPoints(res.pathPoints);
-    const gMat = new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3, depthTest: false });
-    girthLine = new THREE.Line(gGeom, gMat);
+    girthLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(res.pathPoints),
+      new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3, depthTest: false })
+    );
     scene.add(girthLine);
-
-    document.getElementById('val-girth-arc').innerText =
-      res.finalArc.toFixed(1) + (res.isFallback ? ' mm (Approx)' : ' mm');
+    document.getElementById('val-girth-arc').innerText = res.finalArc.toFixed(1) + (res.isFallback ? ' mm (Approx)' : ' mm');
   }
 }
 
@@ -2084,10 +1713,8 @@ function clearGirthMeasurement() {
 function registerAnglePoint(worldPt) {
   if (anglePoints.length >= 3) clearAngleMeasurement();
   anglePoints.push(worldPt);
-
   const pinColors = [0x38bdf8, 0x7c3aed, 0xf43f5e];
-  const pin = createScreenSpacePin(worldPt, pinColors[anglePoints.length - 1]);
-  angleMarkers.push(pin);
+  angleMarkers.push(createScreenSpacePin(worldPt, pinColors[anglePoints.length - 1]));
 
   if (anglePoints.length === 3) {
     const [p1, pV, p3] = anglePoints;
@@ -2113,9 +1740,6 @@ function clearAngleMeasurement() {
   document.getElementById('val-angle-deg').innerText = '0.00°';
 }
 
-// ═══════════════════════════════════════════════════════════
-// 11. INSPECT (SINGLE-LINE L x B x T + COG THK + MULTI-SELECT TICK)
-// ═══════════════════════════════════════════════════════════
 const STEEL_DENSITY = 7.85e-6;
 
 function setupCompactInspectDimensions() {
@@ -2124,32 +1748,18 @@ function setupCompactInspectDimensions() {
   const bzEl = document.getElementById('part-bz');
   if (!bxEl || !byEl || !bzEl) return;
 
-  const rowX = bxEl.closest('div');
-  const rowY = byEl.closest('div');
-  const rowZ = bzEl.closest('div');
+  const rowX = bxEl.closest('div'), rowY = byEl.closest('div'), rowZ = bzEl.closest('div');
   const parent = rowX && rowX.parentElement;
 
   if (parent && rowX && rowY && rowZ && rowX !== rowY && rowY !== rowZ) {
     if (parent.children.length === 3 && parent.id !== 'inspect-panel') {
-      parent.style.display = 'flex';
-      parent.style.alignItems = 'center';
-      parent.style.justifyContent = 'space-between';
-      parent.style.padding = '5px 8px';
-      parent.innerHTML = `
-        <span style="font-weight:700; font-size:11px; opacity:0.85;">L × B × T (X,Y,Z):</span>
-        <span id="part-lbt-val" style="font-weight:800; font-size:12px; color:#0284c7; font-family:monospace;">---</span>
-      `;
+      parent.style.cssText = 'display:flex; align-items:center; justify-content:space-between; padding:5px 8px;';
+      parent.innerHTML = `<span style="font-weight:700; font-size:11px; opacity:0.85;">L × B × T (X,Y,Z):</span><span id="part-lbt-val" style="font-weight:800; font-size:12px; color:#0284c7; font-family:monospace;">---</span>`;
     } else {
       rowY.style.display = 'none';
       rowZ.style.display = 'none';
-      rowX.style.display = 'flex';
-      rowX.style.alignItems = 'center';
-      rowX.style.justifyContent = 'space-between';
-      rowX.style.gridColumn = '1 / -1';
-      rowX.innerHTML = `
-        <span style="font-weight:700; font-size:11px; opacity:0.85;">L × B × T (X,Y,Z):</span>
-        <span id="part-lbt-val" style="font-weight:800; font-size:12px; color:#0284c7; font-family:monospace;">---</span>
-      `;
+      rowX.style.cssText = 'display:flex; align-items:center; justify-content:space-between; grid-column:1 / -1;';
+      rowX.innerHTML = `<span style="font-weight:700; font-size:11px; opacity:0.85;">L × B × T (X,Y,Z):</span><span id="part-lbt-val" style="font-weight:800; font-size:12px; color:#0284c7; font-family:monospace;">---</span>`;
     }
   }
 }
@@ -2161,14 +1771,9 @@ function fmtDimVal(v) {
 function handleInspectClick(hit) {
   selectedObject = hit.object;
   meshList.forEach(m => {
-    if (m.material && m.material.emissive) {
-      if (selectedPartsSet.has(m)) m.material.emissive.setHex(0x1d4ed8);
-      else m.material.emissive.setHex(0x000000);
-    }
+    if (m.material && m.material.emissive) m.material.emissive.setHex(selectedPartsSet.has(m) ? 0x1d4ed8 : 0x000000);
   });
-  if (selectedObject.material && selectedObject.material.emissive) {
-    selectedObject.material.emissive.setHex(0x38bdf8);
-  }
+  if (selectedObject.material && selectedObject.material.emissive) selectedObject.material.emissive.setHex(0x38bdf8);
 
   selectedObject.geometry.computeBoundingBox();
   selectedLocalBox = selectedObject.geometry.boundingBox;
@@ -2176,8 +1781,7 @@ function handleInspectClick(hit) {
   selectedLocalBox.getSize(size);
 
   const sortedDims = [size.x, size.y, size.z].sort((a, b) => b - a);
-  const L = sortedDims[0];
-  const B = sortedDims[1];
+  const L = sortedDims[0], B = sortedDims[1];
   const cogThkNum = parseFloat(selectedObject.userData.cogThickness);
   const T = (!isNaN(cogThkNum) && cogThkNum > 0) ? cogThkNum : sortedDims[2];
 
@@ -2185,16 +1789,13 @@ function handleInspectClick(hit) {
   if (lbtEl) {
     lbtEl.innerText = `${fmtDimVal(L)} × ${fmtDimVal(B)} × ${fmtDimVal(T)} mm`;
   } else {
-    const bx = document.getElementById('part-bx');
-    const by = document.getElementById('part-by');
-    const bz = document.getElementById('part-bz');
+    const bx = document.getElementById('part-bx'), by = document.getElementById('part-by'), bz = document.getElementById('part-bz');
     if (bx) bx.innerText = fmtDimVal(L);
     if (by) by.innerText = fmtDimVal(B);
     if (bz) bz.innerText = fmtDimVal(T);
   }
 
-  const calcT = Math.max(T, 0.5);
-  const weightKg = (L * B * calcT * 0.7) * STEEL_DENSITY;
+  const weightKg = (L * B * Math.max(T, 0.5) * 0.7) * STEEL_DENSITY;
   const fallbackWeight = (weightKg < 1) ? (weightKg * 1000).toFixed(0) + ' g' : (weightKg < 1000) ? weightKg.toFixed(2) + ' KG' : (weightKg / 1000).toFixed(3) + ' T';
 
   document.getElementById('meta-part-name').innerText = selectedObject.userData.name || 'Ship Part';
@@ -2209,9 +1810,7 @@ function clearInspectSelection() {
   clearDimensionHelper();
 
   meshList.forEach(m => {
-    if (m.material && m.material.emissive) {
-      m.material.emissive.setHex(selectedPartsSet.has(m) ? 0x1d4ed8 : 0x000000);
-    }
+    if (m.material && m.material.emissive) m.material.emissive.setHex(selectedPartsSet.has(m) ? 0x1d4ed8 : 0x000000);
   });
 
   document.getElementById('meta-part-name').innerText = '---';
@@ -2236,21 +1835,16 @@ function applyMultiSelectionVisibility(latestMesh = null) {
   meshList.forEach(m => {
     const isPicked = selectedPartsSet.has(m);
     m.visible = isPicked;
-    if (m.material && m.material.emissive) {
-      m.material.emissive.setHex(isPicked ? 0x1d4ed8 : 0x000000);
-    }
+    if (m.material && m.material.emissive) m.material.emissive.setHex(isPicked ? 0x1d4ed8 : 0x000000);
     if (isPicked) combinedBox.expandByObject(m);
   });
 
-  if (latestMesh && selectedPartsSet.has(latestMesh)) {
-    handleInspectClick({ object: latestMesh });
-  }
+  if (latestMesh && selectedPartsSet.has(latestMesh)) handleInspectClick({ object: latestMesh });
 
   if (!combinedBox.isEmpty()) {
     const center = combinedBox.getCenter(new THREE.Vector3());
     const size = combinedBox.getSize(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z, 250);
-    const dist = maxDim * 2.2;
+    const dist = Math.max(size.x, size.y, size.z, 250) * 2.2;
 
     controls.target.copy(center);
     camera.up.set(0, 0, 1);
@@ -2262,19 +1856,14 @@ function applyMultiSelectionVisibility(latestMesh = null) {
 
 function isolateAndZoomToPart(targetMesh) {
   if (!targetMesh) return;
-
-  meshList.forEach(m => {
-    m.visible = (m === targetMesh);
-  });
-
+  meshList.forEach(m => { m.visible = (m === targetMesh); });
   handleInspectClick({ object: targetMesh });
 
   const box = new THREE.Box3().setFromObject(targetMesh);
   if (!box.isEmpty()) {
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z, 250);
-    const dist = maxDim * 2.2;
+    const dist = Math.max(size.x, size.y, size.z, 250) * 2.2;
 
     controls.target.copy(center);
     camera.up.set(0, 0, 1);
@@ -2313,10 +1902,7 @@ function setupInspectSearch() {
       const seen = new Set();
       matches = [];
       [...tickedArr, ...queryMatches].forEach(m => {
-        if (!seen.has(m)) {
-          seen.add(m);
-          matches.push(m);
-        }
+        if (!seen.has(m)) { seen.add(m); matches.push(m); }
       });
       matches = matches.slice(0, 40);
     }
@@ -2355,10 +1941,7 @@ function setupInspectSearch() {
       chk.checked = selectedPartsSet.has(m);
       chk.style.cssText = 'width:16px; height:16px; accent-color:#0284c7; cursor:pointer; flex-shrink:0;';
 
-      chk.addEventListener('click', (e) => {
-        e.stopPropagation();
-      });
-
+      chk.addEventListener('click', (e) => e.stopPropagation());
       chk.addEventListener('change', (e) => {
         e.stopPropagation();
         if (chk.checked) {
@@ -2366,8 +1949,7 @@ function setupInspectSearch() {
           applyMultiSelectionVisibility(m);
         } else {
           selectedPartsSet.delete(m);
-          const nextMesh = selectedPartsSet.size > 0 ? Array.from(selectedPartsSet).pop() : null;
-          applyMultiSelectionVisibility(nextMesh);
+          applyMultiSelectionVisibility(selectedPartsSet.size > 0 ? Array.from(selectedPartsSet).pop() : null);
         }
         renderSearchList();
       });
@@ -2375,16 +1957,10 @@ function setupInspectSearch() {
       const infoWrap = document.createElement('div');
       infoWrap.style.cssText = 'flex:1; min-width:0; cursor:pointer;';
 
-      const titleText = m.userData.cogDesc
-        ? `${m.userData.name} — ${m.userData.cogDesc}`
-        : (m.userData.name || 'Part');
+      const titleText = m.userData.cogDesc ? `${m.userData.name} — ${m.userData.cogDesc}` : (m.userData.name || 'Part');
       const subText = `Panel: ${m.userData.layerName || 'Default'}${m.userData.cogWeight ? ' • Weight: ' + m.userData.cogWeight : ''}`;
 
-      infoWrap.innerHTML = `
-        <div class="search-res-main">${titleText}</div>
-        <div class="search-res-sub">${subText}</div>
-      `;
-
+      infoWrap.innerHTML = `<div class="search-res-main">${titleText}</div><div class="search-res-sub">${subText}</div>`;
       infoWrap.addEventListener('click', () => {
         if (selectedPartsSet.size > 0) {
           chk.checked = !chk.checked;
@@ -2436,12 +2012,10 @@ function highlightAxisDimension(axis) {
   selectedObject.localToWorld(pY);
   selectedObject.localToWorld(pZ);
 
-  function makeLine(a, b, color) {
-    return new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([a, b]),
-      new THREE.LineBasicMaterial({ color, linewidth: 2, depthTest: false })
-    );
-  }
+  const makeLine = (a, b, color) => new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([a, b]),
+    new THREE.LineBasicMaterial({ color, linewidth: 2, depthTest: false })
+  );
   if (axis === 'x') dimensionLinesGroup.add(makeLine(p0, pX, 0x0284c7));
   else if (axis === 'y') dimensionLinesGroup.add(makeLine(p0, pY, 0x059669));
   else if (axis === 'z') dimensionLinesGroup.add(makeLine(p0, pZ, 0xe11d48));
@@ -2453,9 +2027,6 @@ function clearDimensionHelper() {
   }
 }
 
-// ═══════════════════════════════════════════════════════════
-// 12. COMPOUND MULTI-AXIS SECTION CUTTER (X, Y, Z INDEPENDENT)
-// ═══════════════════════════════════════════════════════════
 function setupSectionCutControls() {
   const cutX = document.getElementById('cut-axis-x');
   const cutY = document.getElementById('cut-axis-y');
@@ -2474,8 +2045,7 @@ function setupSectionCutControls() {
 
     if (clipActiveState[axis]) {
       const c = clipPlanes[axis].constant;
-      const val = (clipInverts[axis] < 0) ? c : -c;
-      inputVal.value = val.toFixed(1);
+      inputVal.value = ((clipInverts[axis] < 0) ? c : -c).toFixed(1);
     } else {
       inputVal.value = '';
     }
@@ -2484,26 +2054,10 @@ function setupSectionCutControls() {
   if (cutX) cutX.addEventListener('click', () => setAxis('x'));
   if (cutY) cutY.addEventListener('click', () => setAxis('y'));
   if (cutZ) cutZ.addEventListener('click', () => setAxis('z'));
-
-  if (flipBtn) {
-    flipBtn.addEventListener('click', () => {
-      clipInverts[currentCutAxis] *= -1;
-      updateClipPlane();
-    });
-  }
-
+  if (flipBtn) flipBtn.addEventListener('click', () => { clipInverts[currentCutAxis] *= -1; updateClipPlane(); });
   if (slider) slider.addEventListener('input', updateClipPlane);
-
-  if (btnGo) {
-    btnGo.addEventListener('click', () => {
-      const val = parseFloat(inputVal.value);
-      if (!isNaN(val)) setCutToExactCoordinate(val);
-    });
-  }
-
-  if (resetCutBtn) {
-    resetCutBtn.addEventListener('click', () => resetAllClippingPlanes());
-  }
+  if (btnGo) btnGo.addEventListener('click', () => { const val = parseFloat(inputVal.value); if (!isNaN(val)) setCutToExactCoordinate(val); });
+  if (resetCutBtn) resetCutBtn.addEventListener('click', resetAllClippingPlanes);
 }
 
 function updateClipPlane() {
@@ -2540,8 +2094,7 @@ function setCutToExactCoordinate(exactCoord) {
   else { minVal = min.z; maxVal = max.z; }
 
   const clamped = Math.max(minVal, Math.min(maxVal, exactCoord));
-  const percent = ((clamped - minVal) / Math.max(maxVal - minVal, 0.0001)) * 100;
-  document.getElementById('cut-slider').value = percent;
+  document.getElementById('cut-slider').value = ((clamped - minVal) / Math.max(maxVal - minVal, 0.0001)) * 100;
   updateClipPlane();
 }
 
@@ -2566,29 +2119,16 @@ function applyCompoundClippingPlanes() {
 }
 
 function resetAllClippingPlanes() {
-  clipActiveState.x = false;
-  clipActiveState.y = false;
-  clipActiveState.z = false;
+  clipActiveState.x = false; clipActiveState.y = false; clipActiveState.z = false;
   clipInverts.x = -1; clipInverts.y = -1; clipInverts.z = -1;
 
   document.getElementById('cut-slider').value = 100;
   document.getElementById('cut-manual-input').value = '';
 
-  meshList.forEach(m => {
-    if (m.material) {
-      m.material.clippingPlanes = [];
-      m.material.needsUpdate = true;
-    }
-  });
-  if (sharedEdgeMaterial) {
-    sharedEdgeMaterial.clippingPlanes = [];
-    sharedEdgeMaterial.needsUpdate = true;
-  }
+  meshList.forEach(m => { if (m.material) { m.material.clippingPlanes = []; m.material.needsUpdate = true; } });
+  if (sharedEdgeMaterial) { sharedEdgeMaterial.clippingPlanes = []; sharedEdgeMaterial.needsUpdate = true; }
 }
 
-// ═══════════════════════════════════════════════════════════
-// 13. RECENT MODELS MODAL UI
-// ═══════════════════════════════════════════════════════════
 async function showRecentModal() {
   const container = document.getElementById('recent-list-container');
   if (!container) return;
@@ -2598,9 +2138,7 @@ async function showRecentModal() {
   const items = await getAllRecentModels();
 
   if (!items || items.length === 0) {
-    container.innerHTML = `<div style="text-align:center; padding:30px 10px; color:#64748b; font-size:12px;">
-        No recently opened 3D models found.<br>Click <b>Open</b> to load a file.
-      </div>`;
+    container.innerHTML = '<div style="text-align:center; padding:30px 10px; color:#64748b; font-size:12px;">No recently opened 3D models found.<br>Click <b>Open</b> to load a file.</div>';
     return;
   }
 
@@ -2652,16 +2190,12 @@ async function showRecentModal() {
   });
 }
 
-// ═══════════════════════════════════════════════════════════
-// 14. SAFE POINT PICKING (HOLD RING + NO ACCIDENTAL DROP ON MOVE)
-// ═══════════════════════════════════════════════════════════
 function isToolActive() {
   return ['measure', 'coords', 'angle', 'girth'].includes(currentMode);
 }
 
 function updateControlsLockState() {
-  if (!controls) return;
-  controls.enabled = !isFrozen;
+  if (controls) controls.enabled = !isFrozen;
 }
 
 function switchMode(newMode) {
@@ -2669,14 +2203,11 @@ function switchMode(newMode) {
   clearDimensionHelper();
   hideLoupe();
 
-  document.querySelectorAll('.mode-btn').forEach(b => {
-    b.className = 'mode-btn';
-  });
-
+  document.querySelectorAll('.mode-btn').forEach(b => { b.className = 'mode-btn'; });
   const activeBtn = document.getElementById(`mode-${newMode}`);
   if (activeBtn) activeBtn.className = `mode-btn active-${newMode}`;
 
-  document.querySelectorAll('.panel-bottom').forEach(p => p.style.display = 'none');
+  document.querySelectorAll('.panel-bottom').forEach(p => { p.style.display = 'none'; });
   const activePanel = document.getElementById(`${newMode}-panel`);
   if (activePanel) activePanel.style.display = 'block';
 
@@ -2702,20 +2233,14 @@ function setupEvents() {
 
   ['view', 'coords', 'measure', 'girth', 'angle', 'section', 'inspect'].forEach(m => {
     const btn = document.getElementById(`mode-${m}`);
-    if (btn) {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        switchMode(m);
-      });
-    }
+    if (btn) btn.addEventListener('click', (e) => { e.preventDefault(); switchMode(m); });
   });
 
   const btnNavSwitch = document.getElementById('btn-freeze-orbit');
   if (btnNavSwitch) {
     btnNavSwitch.innerText = 'ORBIT';
     btnNavSwitch.addEventListener('click', () => {
-      const nextMode = navMode === 'orbit' ? 'pivot' : (navMode === 'pivot' ? 'look' : 'orbit');
-      setNavigationMode(nextMode);
+      setNavigationMode(navMode === 'orbit' ? 'pivot' : (navMode === 'pivot' ? 'look' : 'orbit'));
     });
   }
 
@@ -2726,16 +2251,10 @@ function setupEvents() {
   }
 
   const btnQuality = document.getElementById('btn-quality-toggle');
-  if (btnQuality) {
-    btnQuality.addEventListener('click', () => {
-      applyQualityProfile(activeProfile === 'PRO' ? 'LITE' : 'PRO');
-    });
-  }
+  if (btnQuality) btnQuality.addEventListener('click', () => applyQualityProfile(activeProfile === 'PRO' ? 'LITE' : 'PRO'));
 
-  const vZ = document.getElementById('btn-view-z');
-  const vY = document.getElementById('btn-view-y');
-  const vX = document.getElementById('btn-view-x');
-  const vIso = document.getElementById('btn-view-iso');
+  const vZ = document.getElementById('btn-view-z'), vY = document.getElementById('btn-view-y');
+  const vX = document.getElementById('btn-view-x'), vIso = document.getElementById('btn-view-iso');
   if (vZ) vZ.addEventListener('click', () => setCameraView('top'));
   if (vY) vY.addEventListener('click', () => setCameraView('side'));
   if (vX) vX.addEventListener('click', () => setCameraView('front'));
@@ -2751,13 +2270,8 @@ function setupEvents() {
 
   const pill = document.getElementById('info-pill');
   if (pill) {
-    pill.addEventListener('click', function(e) {
-      e.stopPropagation();
-      this.classList.toggle('expanded');
-    });
-    window.addEventListener('click', (e) => {
-      if (!pill.contains(e.target)) pill.classList.remove('expanded');
-    });
+    pill.addEventListener('click', function(e) { e.stopPropagation(); this.classList.toggle('expanded'); });
+    window.addEventListener('click', (e) => { if (!pill.contains(e.target)) pill.classList.remove('expanded'); });
   }
 
   dom.addEventListener('pointerdown', (e) => {
@@ -2827,8 +2341,8 @@ function setupEvents() {
         activeSnappedPoint = null;
         snapCursorEl.style.display = 'none';
       }
-    } else {
-      if (snapCursorEl) snapCursorEl.style.display = 'none';
+    } else if (snapCursorEl) {
+      snapCursorEl.style.display = 'none';
     }
   });
 
@@ -2840,9 +2354,7 @@ function setupEvents() {
 
     if (isToolActive()) {
       if (wasLoupeActive || isStationaryTap) {
-        let resolvedPoint = null;
-        let resolvedMesh = null;
-        let resolvedNormal = null;
+        let resolvedPoint = null, resolvedMesh = null, resolvedNormal = null;
 
         if (wasLoupeActive && activeSnappedPoint) {
           resolvedPoint = activeSnappedPoint.point;
@@ -2898,12 +2410,10 @@ function setupEvents() {
   if (cogInpInspect) cogInpInspect.addEventListener('change', handleCogExcelUpload);
 
   const btnCogSkip = document.getElementById('btn-cog-skip');
-  if (btnCogSkip) {
-    btnCogSkip.addEventListener('click', () => {
-      const banner = document.getElementById('cog-prompt-banner');
-      if (banner) banner.style.display = 'none';
-    });
-  }
+  if (btnCogSkip) btnCogSkip.addEventListener('click', () => {
+    const banner = document.getElementById('cog-prompt-banner');
+    if (banner) banner.style.display = 'none';
+  });
 
   const btnClrM = document.getElementById('btn-clear-measure');
   if (btnClrM) btnClrM.addEventListener('click', clearMeasurements);
@@ -2924,42 +2434,33 @@ function setupEvents() {
   if (btnRecent) btnRecent.addEventListener('click', showRecentModal);
 
   const btnCloseRecent = document.getElementById('btn-close-recent');
-  if (btnCloseRecent) {
-    btnCloseRecent.addEventListener('click', () => {
-      document.getElementById('recent-modal').style.display = 'none';
-    });
-  }
+  if (btnCloseRecent) btnCloseRecent.addEventListener('click', () => {
+    document.getElementById('recent-modal').style.display = 'none';
+  });
 
   const btnJump = document.getElementById('btn-jump-coord');
   if (btnJump) btnJump.addEventListener('click', jumpToInputCoordinates);
 
   const btnHidePart = document.getElementById('btn-hide-part');
-  if (btnHidePart) {
-    btnHidePart.addEventListener('click', () => {
-      if (selectedObject) { selectedObject.visible = false; clearDimensionHelper(); }
-    });
-  }
+  if (btnHidePart) btnHidePart.addEventListener('click', () => {
+    if (selectedObject) { selectedObject.visible = false; clearDimensionHelper(); }
+  });
 
   const btnIsoPart = document.getElementById('btn-isolate-part');
-  if (btnIsoPart) {
-    btnIsoPart.addEventListener('click', () => {
-      if (!selectedObject) return;
-      isolateAndZoomToPart(selectedObject);
-    });
-  }
+  if (btnIsoPart) btnIsoPart.addEventListener('click', () => {
+    if (selectedObject) isolateAndZoomToPart(selectedObject);
+  });
 
   const btnUnhideAll = document.getElementById('btn-unhide-all');
-  if (btnUnhideAll) {
-    btnUnhideAll.addEventListener('click', () => {
-      selectedPartsSet.clear();
-      meshList.forEach(m => {
-        m.visible = true;
-        if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
-      });
-      applyXrayStage(0);
-      updateControlsLockState();
+  if (btnUnhideAll) btnUnhideAll.addEventListener('click', () => {
+    selectedPartsSet.clear();
+    meshList.forEach(m => {
+      m.visible = true;
+      if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
     });
-  }
+    applyXrayStage(0);
+    updateControlsLockState();
+  });
 
   if (formBtn) {
     formBtn.addEventListener('click', (e) => {
@@ -2973,24 +2474,19 @@ function setupEvents() {
     });
   }
 
-  const fInc = document.getElementById('btn-font-inc');
-  const fDec = document.getElementById('btn-font-dec');
-  if (fInc) {
-    fInc.addEventListener('click', () => {
-      if (currentScale < 1.7) {
-        currentScale = +(currentScale + 0.1).toFixed(2);
-        document.documentElement.style.setProperty('--ui-scale', currentScale);
-      }
-    });
-  }
-  if (fDec) {
-    fDec.addEventListener('click', () => {
-      if (currentScale > 0.8) {
-        currentScale = +(currentScale - 0.1).toFixed(2);
-        document.documentElement.style.setProperty('--ui-scale', currentScale);
-      }
-    });
-  }
+  const fInc = document.getElementById('btn-font-inc'), fDec = document.getElementById('btn-font-dec');
+  if (fInc) fInc.addEventListener('click', () => {
+    if (currentScale < 1.7) {
+      currentScale = +(currentScale + 0.1).toFixed(2);
+      document.documentElement.style.setProperty('--ui-scale', currentScale);
+    }
+  });
+  if (fDec) fDec.addEventListener('click', () => {
+    if (currentScale > 0.8) {
+      currentScale = +(currentScale - 0.1).toFixed(2);
+      document.documentElement.style.setProperty('--ui-scale', currentScale);
+    }
+  });
 }
 
 function handleFileSelect(evt) {
@@ -3000,7 +2496,7 @@ function handleFileSelect(evt) {
   const fileName = file.name.toLowerCase();
   const validExts = ['.3dm', '.vts', '.step', '.stp', '.iges', '.igs', '.dxf', '.3dxf', '.3dd'];
   if (!validExts.some(ext => fileName.endsWith(ext))) {
-    alert('Unsupported file format. Please select a .3dd, .3dm, .step, .stp, .iges, .igs, .dxf, .3dxf, or .vts file.');
+    alert('Unsupported file format.');
     evt.target.value = '';
     return;
   }
@@ -3031,8 +2527,7 @@ function handleFileSelect(evt) {
           const buffer = e.target.result;
           if (fileName.endsWith('.vts')) {
             loadBinaryVTSBuffer(buffer);
-            const u8 = new Uint8Array(buffer);
-            if (getVtsCore().isLegacyVTS1(u8)) {
+            if (getVtsCore().isLegacyVTS1(new Uint8Array(buffer))) {
               const upgraded = encodeModelToBinaryVTS();
               if (upgraded) await saveModelToStorage(file.name, upgraded);
             } else {
@@ -3066,9 +2561,6 @@ function hideLoader() {
   document.getElementById('loader').style.display = 'none';
 }
 
-// ═══════════════════════════════════════════════════════════
-// 15. BOOTSTRAP INITIALIZATION (DEFAULT DARK / BLACK THEME)
-// ═══════════════════════════════════════════════════════════
 window.addEventListener('DOMContentLoaded', async () => {
   initThree();
   initRhino();
@@ -3084,25 +2576,18 @@ window.addEventListener('DOMContentLoaded', async () => {
   window.setCameraView = setCameraView;
   window.highlightAxisDimension = highlightAxisDimension;
 
-  const savedTheme = localStorage.getItem('vt_viewer_theme');
-  applyThemeState(savedTheme !== 'light');
+  applyThemeState(localStorage.getItem('vt_viewer_theme') !== 'light');
 
   try {
     await initDB();
     const recents = await getAllRecentModels();
     if (recents && recents.length > 0) showRecentModal();
-  } catch (e) {
-    console.warn('DB initialization error:', e);
-  }
+  } catch (e) {}
 });
 
-// ═══════════════════════════════════════════════════════════
-// 16. PWA FILE HANDLER (AUTO-LOAD ON DOUBLE-CLICK / TAP)
-// ═══════════════════════════════════════════════════════════
 if ('launchQueue' in window && typeof LaunchParams !== 'undefined' && 'files' in LaunchParams.prototype) {
   window.launchQueue.setConsumer(async (launchParams) => {
     if (!launchParams.files || launchParams.files.length === 0) return;
-
     try {
       const file = await launchParams.files[0].getFile();
       if (!file) return;
@@ -3114,24 +2599,14 @@ if ('launchQueue' in window && typeof LaunchParams !== 'undefined' && 'files' in
       }
 
       const lowerName = file.name.toLowerCase();
-
       if (lowerName.endsWith('.3dm')) {
         showLoader('Initializing 3DM Engine...');
         let tries = 0;
-        while (!rhinoReady && tries < 40) {
-          await new Promise(r => setTimeout(r, 150));
-          tries++;
-        }
-      } else if (
-        lowerName.endsWith('.step') || lowerName.endsWith('.stp') ||
-        lowerName.endsWith('.iges') || lowerName.endsWith('.igs')
-      ) {
+        while (!rhinoReady && tries < 40) { await new Promise(r => setTimeout(r, 150)); tries++; }
+      } else if (lowerName.endsWith('.step') || lowerName.endsWith('.stp') || lowerName.endsWith('.iges') || lowerName.endsWith('.igs')) {
         showLoader('Initializing CAD Engine...');
         let tries = 0;
-        while (!occtReady && tries < 40) {
-          await new Promise(r => setTimeout(r, 150));
-          tries++;
-        }
+        while (!occtReady && tries < 40) { await new Promise(r => setTimeout(r, 150)); tries++; }
       }
 
       const recentModal = document.getElementById('recent-modal');
