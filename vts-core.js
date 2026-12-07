@@ -1,11 +1,11 @@
 'use strict';
 
 // ═══════════════════════════════════════════════════════════
-// VTS CORE ENGINE v4.0.4 (vts-core.js)
+// VTS CORE ENGINE v4.0.5 (vts-core.js)
 // Security Cipher + Lossless Indexing + .3DD + AutoColor + COG + Girth + Hull Classifier
 // ═══════════════════════════════════════════════════════════
 window.VTS_SECURITY_CORE = (() => {
-  const VERSION = '4.0.4';
+  const VERSION = '4.0.5';
   const K0 = 0x56544053;
   const K1 = 0x4f465439;
   const K2 = 0x9e3779b9;
@@ -618,7 +618,6 @@ window.VTS_SECURITY_CORE = (() => {
       '', 'default', 'layer 0', '0', 'step_body', 'iges_surface', 'dxf_default'
     ]);
 
-    // Check how many distinct meaningful panels exist across the model
     const distinctPanels = new Set();
     meshList.forEach((m) => {
       const lyr = (m.userData.layerName || '').trim();
@@ -664,7 +663,6 @@ window.VTS_SECURITY_CORE = (() => {
         if (hasRichPanels && !genericLayers.has(cleanLayer.toLowerCase())) {
           targetHex = getSectionColor(`PANEL_${cleanLayer}`);
         } else {
-          // Geometric & part-level grouping (ensures DXF & un-tagged CAD parts get distinct colors)
           tempBox.setFromObject(m);
           if (!tempBox.isEmpty()) {
             tempBox.getSize(tempSize);
@@ -1171,7 +1169,7 @@ window.VTS_SECURITY_CORE = (() => {
   }
 
   // ═══════════════════════════════════════════════════════════
-  // STRICT OUTER SHELL & TOP DECK CLASSIFIER (EXCLUDES BHD, BP, FRAMES)
+  // COMPLETE OUTER HULL SHELL & TOP DECK CLASSIFIER
   // ═══════════════════════════════════════════════════════════
   function classifyHullParts(meshList, modelBBox) {
     verifyCaller();
@@ -1191,18 +1189,14 @@ window.VTS_SECURITY_CORE = (() => {
     const sy = Math.max(uSize.y, 1);
     const sz = Math.max(uSize.z, 1);
 
-    const outerSkinTolY = Math.max(sy * 0.08, 120);
-    const outerSkinTolZ = Math.max(sz * 0.08, 120);
-    const topDeckTolZ = Math.max(sz * 0.12, 150);
+    const shellMeshes = [];
+    const structureMeshes = [];
+    const candidates = [];
 
-    const pBox = new THREE.Box3();
-    const pSize = new THREE.Vector3();
     const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
     const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nVec = new THREE.Vector3();
 
-    const shellMeshes = [];
-    const structureMeshes = [];
-
+    // Pass 1: Extract geometry metrics & filter obvious internal members
     meshList.forEach((m) => {
       if (!m || !m.geometry) return;
       if (m.isLineSegments) {
@@ -1216,24 +1210,17 @@ window.VTS_SECURITY_CORE = (() => {
       const pType = (m.userData.partType || '').toLowerCase();
       const combined = `${pType} ${desc} ${name} ${layer}`;
 
-      pBox.setFromObject(m);
+      const pBox = new THREE.Box3().setFromObject(m);
       if (pBox.isEmpty()) {
         structureMeshes.push(m);
         return;
       }
-      pBox.getSize(pSize);
+      const pSize = pBox.getSize(new THREE.Vector3());
+      const dims = [pSize.x, pSize.y, pSize.z].sort((a, b) => b - a);
+      const L = dims[0];
+      const B = dims[1];
 
-      const dims = [
-        { axis: 'x', val: pSize.x },
-        { axis: 'y', val: pSize.y },
-        { axis: 'z', val: pSize.z }
-      ].sort((a, b) => b.val - a.val);
-
-      const L = dims[0].val;
-      const B = dims[1].val;
-      const T = dims[2].val;
-
-      // 1. NEVER classify internal structural members (BHD, BP, FB, Stiffeners, Frames, Webs, Girders) as Shell
+      // 1. Explicit internal structural member keywords -> Structure
       const isInternalStructKeyword =
         /\bbhd\b|bulkhead|\bbp\b|\bbp[\d_-]|bulb|\bhp\s*\d|\bfb\b|\bfb[\d_-]|flat\s*bar|\bstf\b|stiff|bracket|\bbkt\b|profile|\bangle\b|\bt-bar\b|\bl-bar\b|\bframe\b|\bfr[\s._-]*\d|\bweb\b|\bfloor\b|\bgirder\b|stringer|transverse|collar|chock|rib|pillar|carling|coaming|seat|foundation/.test(combined);
 
@@ -1242,15 +1229,15 @@ window.VTS_SECURITY_CORE = (() => {
         return;
       }
 
-      // 2. Slender linear profiles (BP, FB, HP, Angles) or small brackets -> Always Internal Structure
-      const isSlenderProfile = (L / Math.max(B, 1) > 3.8) && (B < Math.max(sy, sz) * 0.25);
-      const isSmallBracket = (L < uMax * 0.22) && (B < Math.max(sy, sz) * 0.20);
+      // 2. Slender stiffener bars or small brackets -> Structure
+      const isSlenderProfile = (L / Math.max(B, 1) > 3.6) && (B < Math.max(sy, sz) * 0.25);
+      const isSmallBracket = (L < uMax * 0.20) && (B < Math.max(sy, sz) * 0.18);
       if (isSlenderProfile || isSmallBracket) {
         structureMeshes.push(m);
         return;
       }
 
-      // 3. Explicit Outer Shell or Top Deck Keywords
+      // 3. Explicit outer shell or top deck keywords -> Shell
       const isExplicitOuterShell =
         /\bshell\b|\bhull\b|strake|\bbilge\b|\bkeel\b|\bsheer\b|garboard|outer\s*plate|side\s*plate|bottom\s*plate|transom|bulwark|upper\s*deck|main\s*deck|weather\s*deck|top\s*deck/.test(combined);
 
@@ -1259,93 +1246,120 @@ window.VTS_SECURITY_CORE = (() => {
         return;
       }
 
-      // 4. Transverse Plates (thin along X-axis, e.g. Bulkheads / Web Frames) -> Always Structure
-      if (dims[2].axis === 'x' && T < B * 0.25) {
+      // Compute dominant surface normal & curvature from triangles
+      let sumNx = 0, sumNy = 0, sumNz = 0;
+      let isCurvedPlate = false;
+      const pos = m.geometry.attributes.position;
+
+      if (pos && pos.count >= 9) {
+        const idx = m.geometry.index;
+        const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+        const step = Math.max(1, Math.floor(triCount / 120));
+        let refNormal = null;
+        let curvedCount = 0;
+
+        for (let i = 0; i < triCount; i += step) {
+          const i0 = idx ? idx.getX(i * 3) : i * 3;
+          const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
+          const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+
+          vA.fromBufferAttribute(pos, i0);
+          vB.fromBufferAttribute(pos, i1);
+          vC.fromBufferAttribute(pos, i2);
+          e1.subVectors(vB, vA);
+          e2.subVectors(vC, vA);
+          nVec.crossVectors(e1, e2);
+          const area = nVec.length();
+          if (area < 1e-6) continue;
+
+          sumNx += Math.abs(nVec.x);
+          sumNy += Math.abs(nVec.y);
+          sumNz += Math.abs(nVec.z);
+
+          nVec.divideScalar(area);
+          if (!refNormal) {
+            refNormal = nVec.clone();
+          } else {
+            const absDot = Math.abs(refNormal.dot(nVec));
+            if (absDot < 0.97 && absDot > 0.22) {
+              curvedCount++;
+              if (curvedCount >= 2) isCurvedPlate = true;
+            }
+          }
+        }
+      }
+
+      const nMag = Math.hypot(sumNx, sumNy, sumNz) || 1;
+      const avgNx = sumNx / nMag;
+      const avgNy = sumNy / nMag;
+      const avgNz = sumNz / nMag;
+
+      // 4. Transverse plates (normal along X: Bulkheads / Web Frames) -> Structure
+      if (!isCurvedPlate && avgNx > 0.72) {
         structureMeshes.push(m);
         return;
       }
 
-      // 5. Top Deck Plate (horizontal thin plate at top Z of unit)
-      const isHorizontalPlate = (dims[2].axis === 'z') && (T < Math.max(B * 0.10, 100));
-      const isAtTopDeck = isHorizontalPlate &&
-        (pBox.max.z >= unitBox.max.z - topDeckTolZ) &&
-        (L >= uMax * 0.22) &&
-        (B >= Math.min(sx, sy) * 0.18);
-
-      if (isAtTopDeck) {
+      // 5. Curved hull / bilge shell plates -> ALWAYS Shell (even when hull tapers inside unitBox)
+      if (isCurvedPlate && L >= uMax * 0.16 && B >= Math.min(sy, sz) * 0.12) {
         shellMeshes.push(m);
         return;
       }
 
-      // 6. Outer Bottom Shell Plate (horizontal thin plate at bottom Z skin of unit)
-      const isAtBottomShell = isHorizontalPlate &&
-        (pBox.min.z <= unitBox.min.z + outerSkinTolZ) &&
-        (L >= uMax * 0.22) &&
-        (B >= Math.min(sx, sy) * 0.18);
+      candidates.push({ m, pBox, pSize, L, B, avgNx, avgNy, avgNz });
+    });
 
-      if (isAtBottomShell) {
+    // Pass 2: Build local Z-band outer Y envelope (handles tapered & flared hull sides)
+    const NUM_BANDS = 4;
+    const bandMinY = new Float64Array(NUM_BANDS).fill(Infinity);
+    const bandMaxY = new Float64Array(NUM_BANDS).fill(-Infinity);
+
+    candidates.forEach(({ pBox, L, B, avgNy }) => {
+      if (avgNy > 0.45 && L >= uMax * 0.18 && B >= Math.min(sx, sz) * 0.14) {
+        const zMid = (pBox.min.z + pBox.max.z) * 0.5;
+        const bIdx = Math.min(NUM_BANDS - 1, Math.max(0, Math.floor(((zMid - unitBox.min.z) / sz) * NUM_BANDS)));
+        if (pBox.min.y < bandMinY[bIdx]) bandMinY[bIdx] = pBox.min.y;
+        if (pBox.max.y > bandMaxY[bIdx]) bandMaxY[bIdx] = pBox.max.y;
+      }
+    });
+
+    const sideSkinTolY = Math.max(sy * 0.08, 180);
+    const topDeckTolZ = Math.max(sz * 0.18, 220);
+    const bottomShellTolZ = Math.max(sz * 0.18, 220);
+
+    candidates.forEach(({ m, pBox, L, B, avgNy, avgNz }) => {
+      const isLargePlate = (L >= uMax * 0.18) && (B >= Math.min(sx, sy, sz) * 0.14);
+      if (!isLargePlate) {
+        structureMeshes.push(m);
+        return;
+      }
+
+      // Top Deck Plate (horizontal plate near top of unit)
+      if (avgNz > 0.68 && pBox.max.z >= unitBox.max.z - topDeckTolZ) {
         shellMeshes.push(m);
         return;
       }
 
-      // 7. Outer Side Shell / Curved Bilge Shell Plate (must sit on outer Port/Stbd skin)
-      const touchesOuterPortOrStbd =
-        (pBox.min.y <= unitBox.min.y + outerSkinTolY) ||
-        (pBox.max.y >= unitBox.max.y - outerSkinTolY);
+      // Bottom Shell Plate (horizontal / deadrise plate near bottom of unit)
+      if (avgNz > 0.62 && pBox.min.z <= unitBox.min.z + bottomShellTolZ) {
+        shellMeshes.push(m);
+        return;
+      }
 
-      if (touchesOuterPortOrStbd && L >= uMax * 0.22 && B >= Math.min(sx, sz) * 0.18) {
-        // Check if flat side shell (thin in Y) or curved bilge/hull shell
-        const isFlatSideShell = (dims[2].axis === 'y') && (T < Math.max(B * 0.10, 100));
-        if (isFlatSideShell) {
-          shellMeshes.push(m);
-          return;
-        }
+      // Outer Side Shell Plate (on Port or Starboard outer skin of its Z-band)
+      if (avgNy > 0.48) {
+        const zMid = (pBox.min.z + pBox.max.z) * 0.5;
+        const bIdx = Math.min(NUM_BANDS - 1, Math.max(0, Math.floor(((zMid - unitBox.min.z) / sz) * NUM_BANDS)));
+        const localMinY = isFinite(bandMinY[bIdx]) ? bandMinY[bIdx] : unitBox.min.y;
+        const localMaxY = isFinite(bandMaxY[bIdx]) ? bandMaxY[bIdx] : unitBox.max.y;
 
-        let isCurvedHull = false;
-        const pos = m.geometry.attributes.position;
-        if (pos && pos.count >= 9) {
-          const idx = m.geometry.index;
-          const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
-          const step = Math.max(1, Math.floor(triCount / 90));
-          let refNormal = null;
-          let curvedCount = 0;
-
-          for (let i = 0; i < triCount; i += step) {
-            const i0 = idx ? idx.getX(i * 3) : i * 3;
-            const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
-            const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
-
-            vA.fromBufferAttribute(pos, i0);
-            vB.fromBufferAttribute(pos, i1);
-            vC.fromBufferAttribute(pos, i2);
-            e1.subVectors(vB, vA);
-            e2.subVectors(vC, vA);
-            nVec.crossVectors(e1, e2);
-            if (nVec.lengthSq() < 1e-10) continue;
-            nVec.normalize();
-
-            if (!refNormal) {
-              refNormal = nVec.clone();
-            } else {
-              const absDot = Math.abs(refNormal.dot(nVec));
-              if (absDot < 0.97 && absDot > 0.20) {
-                curvedCount++;
-                if (curvedCount >= 2) {
-                  isCurvedHull = true;
-                  break;
-                }
-              }
-            }
-          }
-        }
-
-        if (isCurvedHull) {
+        if (pBox.min.y <= localMinY + sideSkinTolY || pBox.max.y >= localMaxY - sideSkinTolY) {
           shellMeshes.push(m);
           return;
         }
       }
 
-      // Everything else (inner decks, longitudinal bulkheads, webs, girders, stiffeners) -> Structure
+      // Inner decks, centerline girders, and longitudinal bulkheads stay in Structure
       structureMeshes.push(m);
     });
 
