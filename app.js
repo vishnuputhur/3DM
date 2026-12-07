@@ -1,9 +1,9 @@
 'use strict';
 
 // ═══════════════════════════════════════════════════════════
-// GLOBAL ENGINE & SCENE STATE (v4.0.1)
+// GLOBAL ENGINE & SCENE STATE (v4.0.3)
 // ═══════════════════════════════════════════════════════════
-const APP_VERSION = '4.0.1';
+const APP_VERSION = '4.0.3';
 
 let rhinoReady = false;
 let rhinoModule = null;
@@ -38,6 +38,7 @@ let coordMarker = null;
 
 let currentMode = 'view';
 let isFrozen = false, isXRay = false, isDarkMode = false;
+let xrayStage = 0; // 0: Normal, 1: X-Ray Shell, 2: Structure Only, 3: Shells Only
 let isAutoColorEnabled = false;
 let navMode = 'orbit'; // 'orbit' | 'pivot' | 'look'
 let pivotIndicatorPin = null;
@@ -342,6 +343,7 @@ function handleCogExcelUpload(evt) {
       });
 
       if (isAutoColorEnabled) applyAutoColorState(true);
+      if (xrayStage > 0) applyXrayStage(xrayStage);
 
       if (currentLoadedFileName) {
         const buf = encodeModelToBinaryVTS();
@@ -510,6 +512,13 @@ function clearModelScene() {
   meshList = [];
   selectedPartsSet.clear();
   isAutoColorEnabled = false;
+  xrayStage = 0;
+  isXRay = false;
+  const btnXrayReset = document.getElementById('btn-toggle-xray');
+  if (btnXrayReset) {
+    btnXrayReset.innerText = 'X-RAY';
+    btnXrayReset.classList.remove('active-xray');
+  }
   updateAutoColorButtonUI();
   clearMeasurements();
   clearGirthMeasurement();
@@ -1479,8 +1488,98 @@ function setupColorPaletteEvents() {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 8. PROFILE & GRAPHICS QUALITY
+// 8. PROFILE, GRAPHICS QUALITY & 4-STAGE X-RAY CYCLE
 // ═══════════════════════════════════════════════════════════
+function setMeshTransparency(m, isTransparent, opacityVal) {
+  if (!m || !m.material) return;
+  m.material.transparent = isTransparent;
+  m.material.opacity = opacityVal;
+  m.material.depthWrite = !isTransparent;
+  m.material.needsUpdate = true;
+}
+
+function applyXrayStage(stage) {
+  xrayStage = stage;
+  isXRay = (stage === 1);
+
+  const btnXray = document.getElementById('btn-toggle-xray');
+  const vts = getVtsCore();
+  const { shellMeshes, structureMeshes } = (typeof vts.classifyHullParts === 'function')
+    ? vts.classifyHullParts(meshList, modelBBox)
+    : { shellMeshes: meshList, structureMeshes: [] };
+
+  const hasBothGroups = shellMeshes.length > 0 && structureMeshes.length > 0;
+
+  if (stage === 0) {
+    // 0: Normal Solid Model
+    meshList.forEach(m => {
+      m.visible = true;
+      setMeshTransparency(m, false, 1.0);
+    });
+    if (btnXray) {
+      btnXray.innerText = 'X-RAY';
+      btnXray.classList.remove('active-xray');
+    }
+  } else if (stage === 1) {
+    // 1: X-Ray (Outer shell plates transparent, internal structure solid)
+    if (hasBothGroups) {
+      shellMeshes.forEach(m => {
+        m.visible = true;
+        setMeshTransparency(m, true, 0.22);
+      });
+      structureMeshes.forEach(m => {
+        m.visible = true;
+        setMeshTransparency(m, false, 1.0);
+      });
+    } else {
+      meshList.forEach(m => {
+        m.visible = true;
+        setMeshTransparency(m, true, 0.35);
+      });
+    }
+    if (btnXray) {
+      btnXray.innerText = 'X-RAY';
+      btnXray.classList.add('active-xray');
+    }
+  } else if (stage === 2) {
+    // 2: Structure Only (Hide outer/large shell plates)
+    if (!hasBothGroups) {
+      applyXrayStage(0);
+      return;
+    }
+    shellMeshes.forEach(m => { m.visible = false; });
+    structureMeshes.forEach(m => {
+      m.visible = true;
+      setMeshTransparency(m, false, 1.0);
+    });
+    if (btnXray) {
+      btnXray.innerText = 'STRUCT';
+      btnXray.classList.add('active-xray');
+    }
+  } else if (stage === 3) {
+    // 3: Shells & Longitudinal Plates Only (Hide internal structure)
+    if (!hasBothGroups) {
+      applyXrayStage(0);
+      return;
+    }
+    shellMeshes.forEach(m => {
+      m.visible = true;
+      setMeshTransparency(m, false, 1.0);
+    });
+    structureMeshes.forEach(m => { m.visible = false; });
+    if (btnXray) {
+      btnXray.innerText = 'SHELLS';
+      btnXray.classList.add('active-xray');
+    }
+  }
+}
+
+function cycleXrayMode() {
+  if (meshList.length === 0) return;
+  const nextStage = (xrayStage + 1) % 4;
+  applyXrayStage(nextStage);
+}
+
 function applyQualityProfile(profile) {
   activeProfile = profile;
   localStorage.setItem('vt_viewer_profile', profile);
@@ -1513,13 +1612,11 @@ function applyCurrentProfileToMeshes() {
       m.material.roughness = 0.35;
       m.material.metalness = 0.25;
     }
-    if (isXRay) {
-      m.material.transparent = true;
-      m.material.opacity = 0.35;
-      m.material.depthWrite = false;
-    }
     m.material.needsUpdate = true;
   });
+  if (xrayStage > 0) {
+    applyXrayStage(xrayStage);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1931,7 +2028,6 @@ function setupInspectSearch() {
 
     resultsBox.innerHTML = '';
 
-    // Header bar when 1 or more parts are ticked
     if (selectedPartsSet.size > 0) {
       const bar = document.createElement('div');
       bar.style.cssText = 'display:flex; align-items:center; justify-content:space-between; padding:6px 10px; background:rgba(2,132,199,0.16); border-bottom:1px solid rgba(148,163,184,0.25); font-size:11px; font-weight:700; position:sticky; top:0; z-index:2;';
@@ -2308,17 +2404,7 @@ function setupEvents() {
 
   const btnXray = document.getElementById('btn-toggle-xray');
   if (btnXray) {
-    btnXray.addEventListener('click', () => {
-      isXRay = !isXRay;
-      btnXray.classList.toggle('active-xray', isXRay);
-      meshList.forEach(m => {
-        if (!m.material) return;
-        m.material.transparent = isXRay;
-        m.material.opacity = isXRay ? 0.35 : 1.0;
-        m.material.depthWrite = !isXRay;
-        m.material.needsUpdate = true;
-      });
-    });
+    btnXray.addEventListener('click', cycleXrayMode);
   }
 
   const btnQuality = document.getElementById('btn-quality-toggle');
@@ -2359,7 +2445,6 @@ function setupEvents() {
     });
   }
 
-  // Allow free model rotation/pan on drag; hold 260ms or lock orbit for magnifier loupe
   dom.addEventListener('pointerdown', (e) => {
     pointerDownPos = { x: e.clientX, y: e.clientY, time: performance.now() };
     lastLoupePointer.x = e.clientX;
@@ -2536,6 +2621,7 @@ function setupEvents() {
         m.visible = true;
         if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
       });
+      applyXrayStage(0);
       updateControlsLockState();
     });
   }
