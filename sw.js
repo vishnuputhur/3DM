@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v4.0.2';
+const CACHE_VERSION = 'v4.0.3';
 const CACHE_NAME = `csl-3d-viewer-${CACHE_VERSION}`;
 
 const ASSETS_TO_CACHE = [
