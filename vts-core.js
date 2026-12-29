@@ -1,12 +1,12 @@
 'use strict';
 
 // ═══════════════════════════════════════════════════════════
-// VTS CORE ENGINE v4.0.7 (vts-core.js)
-// Security Cipher + Lossless Indexing + Embedded ViewState (Color/AutoColor/Hide/Cut)
+// VTS CORE ENGINE v4.0.8 (vts-core.js)
+// VTS2 Security Cipher + Lossless Indexing + Embedded ViewState
 // + .3DD + AutoColor + COG + Curved Girth Solver + Hull Classifier
 // ═══════════════════════════════════════════════════════════
 window.VTS_SECURITY_CORE = (() => {
-  const VERSION = '4.0.7';
+  const VERSION = '4.0.8';
   const K0 = 0x56544053;
   const K1 = 0x4f465439;
   const K2 = 0x9e3779b9;
@@ -100,16 +100,12 @@ window.VTS_SECURITY_CORE = (() => {
     }
   }
 
-  function isLegacyVTS1(u8) {
-    return u8 && u8.length >= 8 && u8[0] === 0x56 && u8[1] === 0x54 && u8[2] === 0x53 && u8[3] === 0x31;
-  }
-
   function isSecureVTS2(u8) {
     return u8 && u8.length >= 32 && u8[0] === 0x56 && u8[1] === 0x54 && u8[2] === 0x53 && u8[3] === 0x32;
   }
 
   function isVTSBuffer(u8) {
-    return isSecureVTS2(u8) || isLegacyVTS1(u8);
+    return isSecureVTS2(u8);
   }
 
   function deduplicateMeshGeometry(mesh) {
@@ -321,46 +317,6 @@ window.VTS_SECURITY_CORE = (() => {
     };
   }
 
-  function decodeLegacyVTS1(buffer) {
-    const view = new DataView(buffer);
-    const partCount = view.getUint32(4, true);
-    let offset = 8;
-    const decoder = new TextDecoder();
-    const items = [];
-
-    for (let i = 0; i < partCount; i++) {
-      const nameLen = view.getUint32(offset, true); offset += 4;
-      const name = decoder.decode(new Uint8Array(buffer, offset, nameLen));
-      offset += nameLen + pad4(nameLen);
-
-      const layerLen = view.getUint32(offset, true); offset += 4;
-      const rawLayer = decoder.decode(new Uint8Array(buffer, offset, layerLen));
-      offset += layerLen + pad4(layerLen);
-
-      const meta = unpackMetaString(rawLayer);
-      const color = view.getUint32(offset, true); offset += 4;
-      const floatCount = view.getUint32(offset, true); offset += 4;
-      const floatData = new Float32Array(buffer.slice(offset, offset + floatCount * 4));
-      offset += floatCount * 4;
-
-      items.push({
-        name,
-        layer: meta.layer,
-        cogWeight: meta.cogWeight,
-        cogThickness: meta.cogThickness,
-        cogDesc: meta.cogDesc,
-        color,
-        trueOriginalColor: meta.trueOriginalColor !== null ? meta.trueOriginalColor : color,
-        isHidden: false,
-        viewState: meta.viewState || null,
-        floatData,
-        isLineSegments: false
-      });
-    }
-    items.viewState = null;
-    return items;
-  }
-
   function decodeSecureVTS2(buffer) {
     if (buffer.byteLength < 36) {
       throw new Error('Security Alert: Corrupted VTS2 header.');
@@ -462,8 +418,7 @@ window.VTS_SECURITY_CORE = (() => {
     verifyCaller();
     const u8 = new Uint8Array(buffer);
     if (isSecureVTS2(u8)) return decodeSecureVTS2(buffer);
-    if (isLegacyVTS1(u8)) return decodeLegacyVTS1(buffer);
-    throw new Error('Invalid or unrecognized .vts file signature.');
+    throw new Error('Invalid or unsupported .vts file format (VTS2 required).');
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -1596,7 +1551,6 @@ window.VTS_SECURITY_CORE = (() => {
     encode,
     decode,
     isVTSBuffer,
-    isLegacyVTS1,
     parse3ddText,
     applyAutoColor,
     parseCogExcelRows,
