@@ -10,13 +10,9 @@
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icon-192.png">
 
-  <!-- Offline Local 3D & Excel Libraries -->
+  <!-- Core 3D Engine (Heavy CAD/Excel libraries lazy-loaded on demand by cad-importers.js) -->
   <script src="three.min.js"></script>
   <script src="OrbitControls.js"></script>
-  <script src="rhino3dm.min.js"></script>
-  <script src="occt-import-js.js"></script>
-  <script src="dxf-parser.js"></script>
-  <script src="xlsx.full.min.js"></script>
 
   <!-- External Stylesheet -->
   <link rel="stylesheet" href="style.css">
@@ -594,7 +590,7 @@
 
   <div id="info-pill" class="info-pill-container" title="Click for details">
     <div class="info-pill-icon">i</div>
-    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 4.0.4</div>
+    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 4.2.0</div>
   </div>
 
   <div id="loader">
