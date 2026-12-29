@@ -1,11 +1,12 @@
 'use strict';
 
 // ═══════════════════════════════════════════════════════════
-// VTS CORE ENGINE v4.0.5 (vts-core.js)
-// Security Cipher + Lossless Indexing + .3DD + AutoColor + COG + Girth + Hull Classifier
+// VTS CORE ENGINE v4.0.6 (vts-core.js)
+// Security Cipher + Lossless Indexing + Embedded ViewState (Color/AutoColor/Hide/Cut)
+// + .3DD + AutoColor + COG + Girth + Hull Classifier
 // ═══════════════════════════════════════════════════════════
 window.VTS_SECURITY_CORE = (() => {
-  const VERSION = '4.0.5';
+  const VERSION = '4.0.6';
   const K0 = 0x56544053;
   const K1 = 0x4f465439;
   const K2 = 0x9e3779b9;
@@ -164,27 +165,49 @@ window.VTS_SECURITY_CORE = (() => {
     };
   }
 
-  function encode(meshes) {
+  function encode(meshes, viewState = null) {
     verifyCaller();
     const encoder = new TextEncoder();
     const packedParts = [];
     let payloadBytesLen = 4;
 
+    let serializedViewState = '';
+    if (viewState && typeof viewState === 'object') {
+      try {
+        serializedViewState = JSON.stringify(viewState).replace(/\|/g, '');
+      } catch (e) {
+        serializedViewState = '';
+      }
+    }
+
     meshes.forEach((m) => {
       const dedup = deduplicateMeshGeometry(m);
       if (!dedup) return;
 
+      const isFirstPacked = packedParts.length === 0;
       const nameBytes = encoder.encode(m.userData.name || 'Part');
       const panelVal = m.userData.layerName || 'Default';
       const weightVal = m.userData.cogWeight || '';
       const thkVal = m.userData.cogThickness || '';
       const descVal = m.userData.cogDesc || '';
-      const metaStr = (weightVal || descVal || thkVal)
-        ? `${panelVal}|${weightVal}|${descVal}|THK:${thkVal}`
-        : panelVal;
+      const color = (m.material && m.material.color) ? m.material.color.getHex() : 0x3b82f6;
+      const trueOrigHex = (m.userData && typeof m.userData.trueOriginalColor === 'number')
+        ? (m.userData.trueOriginalColor & 0xffffff)
+        : color;
+      const isHidden = Boolean(m.userData && m.userData._userHidden);
+
+      const extraTags = [];
+      if (thkVal) extraTags.push(`THK:${thkVal}`);
+      if (trueOrigHex !== color) extraTags.push(`ORIG:${trueOrigHex.toString(16).padStart(6, '0')}`);
+      if (isFirstPacked && serializedViewState) extraTags.push(`VSTATE:${serializedViewState}`);
+
+      let metaStr = panelVal;
+      if (weightVal || descVal || extraTags.length > 0) {
+        metaStr = `${panelVal}|${weightVal}|${descVal}`;
+        if (extraTags.length > 0) metaStr += '|' + extraTags.join('|');
+      }
       const metaBytes = encoder.encode(metaStr);
 
-      const color = (m.material && m.material.color) ? m.material.color.getHex() : 0x3b82f6;
       const namePad = pad4(nameBytes.length);
       const metaPad = pad4(metaBytes.length);
       const idxByteLen = dedup.indices.byteLength;
@@ -201,6 +224,7 @@ window.VTS_SECURITY_CORE = (() => {
         nameBytes, namePad,
         metaBytes, metaPad,
         color,
+        isHidden,
         dedup,
         idxPad
       });
@@ -224,7 +248,10 @@ window.VTS_SECURITY_CORE = (() => {
       payloadView.setUint32(offset, p.metaBytes.length, true); offset += 4;
       payloadU8.set(p.metaBytes, offset); offset += p.metaBytes.length + p.metaPad;
 
-      const flags = (p.dedup.isLineSegments ? 1 : 0) | (p.dedup.useUint32Indices ? 2 : 0);
+      const flags =
+        (p.dedup.isLineSegments ? 1 : 0) |
+        (p.dedup.useUint32Indices ? 2 : 0) |
+        (p.isHidden ? 4 : 0);
       payloadView.setUint32(offset, p.color, true); offset += 4;
       payloadView.setUint32(offset, flags, true); offset += 4;
       payloadView.setUint32(offset, p.dedup.uniqueVertCount, true); offset += 4;
@@ -265,20 +292,32 @@ window.VTS_SECURITY_CORE = (() => {
     const layer = segments[0] || 'Default';
     const cogWeight = segments[1] || '';
     let cogThickness = '';
+    let trueOriginalColor = null;
+    let viewState = null;
     const descParts = [];
 
     for (let s = 2; s < segments.length; s++) {
-      if (segments[s].startsWith('THK:')) {
-        cogThickness = segments[s].slice(4);
-      } else {
-        descParts.push(segments[s]);
+      const seg = segments[s];
+      if (seg.startsWith('THK:')) {
+        cogThickness = seg.slice(4);
+      } else if (seg.startsWith('ORIG:')) {
+        const parsedHex = parseInt(seg.slice(5), 16);
+        if (!isNaN(parsedHex)) trueOriginalColor = parsedHex & 0xffffff;
+      } else if (seg.startsWith('VSTATE:')) {
+        try {
+          viewState = JSON.parse(seg.slice(7));
+        } catch (e) {}
+      } else if (seg !== '') {
+        descParts.push(seg);
       }
     }
     return {
       layer,
       cogWeight,
       cogThickness,
-      cogDesc: descParts.join('|')
+      cogDesc: descParts.join('|'),
+      trueOriginalColor,
+      viewState
     };
   }
 
@@ -311,10 +350,14 @@ window.VTS_SECURITY_CORE = (() => {
         cogThickness: meta.cogThickness,
         cogDesc: meta.cogDesc,
         color,
+        trueOriginalColor: meta.trueOriginalColor !== null ? meta.trueOriginalColor : color,
+        isHidden: false,
+        viewState: meta.viewState || null,
         floatData,
         isLineSegments: false
       });
     }
+    items.viewState = null;
     return items;
   }
 
@@ -352,6 +395,7 @@ window.VTS_SECURITY_CORE = (() => {
     const partCount = pView.getUint32(0, true);
     let offset = 4;
     const items = [];
+    let embeddedViewState = null;
 
     for (let i = 0; i < partCount; i++) {
       const nameLen = pView.getUint32(offset, true); offset += 4;
@@ -363,6 +407,8 @@ window.VTS_SECURITY_CORE = (() => {
       offset += metaLen + pad4(metaLen);
 
       const meta = unpackMetaString(rawMeta);
+      if (!embeddedViewState && meta.viewState) embeddedViewState = meta.viewState;
+
       const color = pView.getUint32(offset, true); offset += 4;
       const flags = pView.getUint32(offset, true); offset += 4;
       const uniqueVertCount = pView.getUint32(offset, true); offset += 4;
@@ -370,6 +416,7 @@ window.VTS_SECURITY_CORE = (() => {
 
       const isLineSegments = (flags & 1) !== 0;
       const useUint32Indices = (flags & 2) !== 0;
+      const isHidden = (flags & 4) !== 0;
 
       const uniqueVerts = new Float32Array(pBuf, offset, uniqueVertCount * 3);
       offset += uniqueVertCount * 3 * 4;
@@ -399,11 +446,15 @@ window.VTS_SECURITY_CORE = (() => {
         cogThickness: meta.cogThickness,
         cogDesc: meta.cogDesc,
         color,
+        trueOriginalColor: meta.trueOriginalColor !== null ? meta.trueOriginalColor : color,
+        isHidden,
+        viewState: meta.viewState || null,
         floatData,
         isLineSegments
       });
     }
 
+    items.viewState = embeddedViewState;
     return items;
   }
 
@@ -1196,7 +1247,6 @@ window.VTS_SECURITY_CORE = (() => {
     const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
     const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nVec = new THREE.Vector3();
 
-    // Pass 1: Extract geometry metrics & filter obvious internal members
     meshList.forEach((m) => {
       if (!m || !m.geometry) return;
       if (m.isLineSegments) {
@@ -1220,7 +1270,6 @@ window.VTS_SECURITY_CORE = (() => {
       const L = dims[0];
       const B = dims[1];
 
-      // 1. Explicit internal structural member keywords -> Structure
       const isInternalStructKeyword =
         /\bbhd\b|bulkhead|\bbp\b|\bbp[\d_-]|bulb|\bhp\s*\d|\bfb\b|\bfb[\d_-]|flat\s*bar|\bstf\b|stiff|bracket|\bbkt\b|profile|\bangle\b|\bt-bar\b|\bl-bar\b|\bframe\b|\bfr[\s._-]*\d|\bweb\b|\bfloor\b|\bgirder\b|stringer|transverse|collar|chock|rib|pillar|carling|coaming|seat|foundation/.test(combined);
 
@@ -1229,7 +1278,6 @@ window.VTS_SECURITY_CORE = (() => {
         return;
       }
 
-      // 2. Slender stiffener bars or small brackets -> Structure
       const isSlenderProfile = (L / Math.max(B, 1) > 3.6) && (B < Math.max(sy, sz) * 0.25);
       const isSmallBracket = (L < uMax * 0.20) && (B < Math.max(sy, sz) * 0.18);
       if (isSlenderProfile || isSmallBracket) {
@@ -1237,7 +1285,6 @@ window.VTS_SECURITY_CORE = (() => {
         return;
       }
 
-      // 3. Explicit outer shell or top deck keywords -> Shell
       const isExplicitOuterShell =
         /\bshell\b|\bhull\b|strake|\bbilge\b|\bkeel\b|\bsheer\b|garboard|outer\s*plate|side\s*plate|bottom\s*plate|transom|bulwark|upper\s*deck|main\s*deck|weather\s*deck|top\s*deck/.test(combined);
 
@@ -1246,7 +1293,6 @@ window.VTS_SECURITY_CORE = (() => {
         return;
       }
 
-      // Compute dominant surface normal & curvature from triangles
       let sumNx = 0, sumNy = 0, sumNz = 0;
       let isCurvedPlate = false;
       const pos = m.geometry.attributes.position;
@@ -1294,13 +1340,11 @@ window.VTS_SECURITY_CORE = (() => {
       const avgNy = sumNy / nMag;
       const avgNz = sumNz / nMag;
 
-      // 4. Transverse plates (normal along X: Bulkheads / Web Frames) -> Structure
       if (!isCurvedPlate && avgNx > 0.72) {
         structureMeshes.push(m);
         return;
       }
 
-      // 5. Curved hull / bilge shell plates -> ALWAYS Shell (even when hull tapers inside unitBox)
       if (isCurvedPlate && L >= uMax * 0.16 && B >= Math.min(sy, sz) * 0.12) {
         shellMeshes.push(m);
         return;
@@ -1309,7 +1353,6 @@ window.VTS_SECURITY_CORE = (() => {
       candidates.push({ m, pBox, pSize, L, B, avgNx, avgNy, avgNz });
     });
 
-    // Pass 2: Build local Z-band outer Y envelope (handles tapered & flared hull sides)
     const NUM_BANDS = 4;
     const bandMinY = new Float64Array(NUM_BANDS).fill(Infinity);
     const bandMaxY = new Float64Array(NUM_BANDS).fill(-Infinity);
@@ -1334,19 +1377,16 @@ window.VTS_SECURITY_CORE = (() => {
         return;
       }
 
-      // Top Deck Plate (horizontal plate near top of unit)
       if (avgNz > 0.68 && pBox.max.z >= unitBox.max.z - topDeckTolZ) {
         shellMeshes.push(m);
         return;
       }
 
-      // Bottom Shell Plate (horizontal / deadrise plate near bottom of unit)
       if (avgNz > 0.62 && pBox.min.z <= unitBox.min.z + bottomShellTolZ) {
         shellMeshes.push(m);
         return;
       }
 
-      // Outer Side Shell Plate (on Port or Starboard outer skin of its Z-band)
       if (avgNy > 0.48) {
         const zMid = (pBox.min.z + pBox.max.z) * 0.5;
         const bIdx = Math.min(NUM_BANDS - 1, Math.max(0, Math.floor(((zMid - unitBox.min.z) / sz) * NUM_BANDS)));
@@ -1359,7 +1399,6 @@ window.VTS_SECURITY_CORE = (() => {
         }
       }
 
-      // Inner decks, centerline girders, and longitudinal bulkheads stay in Structure
       structureMeshes.push(m);
     });
 
