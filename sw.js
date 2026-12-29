@@ -1,5 +1,5 @@
-const CACHE_VERSION = 'v4.0.9';
-const CACHE_NAME = `csl-3d-viewer-${CACHE_VERSION}`;
+const CACHE_VERSION = 'v4.1.0';
+const CACHE_NAME = `csl-3dviewer-${CACHE_VERSION}`;
 
 const ASSETS_TO_CACHE = [
   './',
@@ -8,6 +8,7 @@ const ASSETS_TO_CACHE = [
   './style.css',
   './vts-core.js',
   './app.js',
+  './cad-importers.js',
   './forming-studio.js',
   './manifest.json',
   './three.min.js',
