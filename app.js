@@ -5,6 +5,7 @@ const PICK_MOVE_TOL = 10;
 const PIN_SIZE_CSS = 7;
 const LOUPE_CSS = 140;
 const LOUPE_OPTICAL_ZOOM = 4.5;
+const HOVER_SNAP_THROTTLE_MS = 30;
 
 let rhinoReady = false, rhinoModule = null;
 let occtReady = false, occtEngine = null;
@@ -21,12 +22,14 @@ const clipPlanes = {
 };
 const clipActiveState = { x: false, y: false, z: false };
 const clipInverts = { x: -1, y: -1, z: -1 };
+const clipCoords = { x: null, y: null, z: null };
 let currentCutAxis = 'z';
+let saveStateDebounceTimer = null;
 const modelBBox = new THREE.Box3();
 
 const pointMarkersGroup = new THREE.Group();
 let _pinTexture = null;
-let measurePoints = [], pinMarkers = [], measureLine = null;
+let measurePoints = [], pinMarkers = [], measureLine = null, measurePreviewLine = null;
 let girthPoints = [], girthMarkers = [], girthLine = null;
 let anglePoints = [], angleMarkers = [], angleLines = [];
 let coordMarker = null;
@@ -50,8 +53,13 @@ let currentLoadedFileName = 'model.vts';
 let isInspectingLoupe = false, loupePendingUpdate = false;
 let pickTimer = null, holdRingEl = null, ringTimer = null;
 let pointerMovedBeyondTol = false;
+let lastHoverSnapTs = 0;
 const lastLoupePointer = { x: 0, y: 0 };
 let pointerDownPos = { x: 0, y: 0, time: 0 };
+const loupeSavedCamPos = new THREE.Vector3();
+const loupeSavedTarget = new THREE.Vector3();
+const loupeSavedUp = new THREE.Vector3(0, 0, 1);
+let hasLoupeCamSnapshot = false;
 
 const ACI_COLORS = [
   0x000000,0xff0000,0xffff00,0x00ff00,0x00ffff,0x0000ff,0xff00ff,0xffffff,0x808080,0xc0c0c0,
@@ -72,6 +80,25 @@ const ACI_COLORS = [
   0x001966,0x333f66,0x0000ff,0x7f7fff,0x0000cc,0x6666cc,0x000099,0x4c4c99,0x000066,0x333366
 ];
 
+function setElText(id, val) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+
+function setElVal(id, val) {
+  const el = document.getElementById(id);
+  if (el) el.value = val;
+}
+
+function disposeObj3D(obj) {
+  if (!obj) return;
+  if (obj.geometry) obj.geometry.dispose();
+  if (obj.material) {
+    if (Array.isArray(obj.material)) obj.material.forEach(m => m && m.dispose());
+    else obj.material.dispose();
+  }
+}
+
 function resolveAciColor(colorVal, defaultHex = 0x38bdf8) {
   if (colorVal === undefined || colorVal === null || colorVal === 256 || colorVal === 0) return defaultHex;
   if (typeof colorVal === 'number') {
@@ -90,10 +117,95 @@ function resolveAciColor(colorVal, defaultHex = 0x38bdf8) {
   return defaultHex;
 }
 
+// ── IndexedDB & Per-Model Persistent View State (Hidden Parts + Section Cut) ──
 const DB_NAME = 'VTSoft_3DM_Storage';
 const DB_VERSION = 3;
 const STORE_NAME = 'models';
 let db = null, dbAvailable = false;
+
+function getNormalizedVtsName(name) {
+  return String(name || 'model.vts').trim().toLowerCase().replace(/\.[^/.]+$/, '') + '.vts';
+}
+
+function getModelStateKey(name) {
+  return 'vt_model_state_' + getNormalizedVtsName(name);
+}
+
+function saveCurrentModelViewState(immediate = true) {
+  if (!currentLoadedFileName || meshList.length === 0) return;
+  const doSave = () => {
+    try {
+      const hiddenIndices = [];
+      for (let i = 0; i < meshList.length; i++) {
+        if (meshList[i].userData && meshList[i].userData._userHidden) hiddenIndices.push(i);
+      }
+      const hasCut = clipActiveState.x || clipActiveState.y || clipActiveState.z;
+      const key = getModelStateKey(currentLoadedFileName);
+      if (hiddenIndices.length === 0 && !hasCut) {
+        localStorage.removeItem(key);
+        return;
+      }
+      localStorage.setItem(key, JSON.stringify({
+        meshCount: meshList.length,
+        hiddenIndices,
+        sectionCut: {
+          currentCutAxis,
+          active: { x: clipActiveState.x, y: clipActiveState.y, z: clipActiveState.z },
+          inverts: { x: clipInverts.x, y: clipInverts.y, z: clipInverts.z },
+          coords: { x: clipCoords.x, y: clipCoords.y, z: clipCoords.z }
+        }
+      }));
+    } catch (e) {}
+  };
+
+  if (saveStateDebounceTimer) { clearTimeout(saveStateDebounceTimer); saveStateDebounceTimer = null; }
+  if (immediate) doSave();
+  else saveStateDebounceTimer = setTimeout(doSave, 180);
+}
+
+function restoreCurrentModelViewState() {
+  if (!currentLoadedFileName || meshList.length === 0) return;
+  try {
+    const raw = localStorage.getItem(getModelStateKey(currentLoadedFileName));
+    if (!raw) return;
+    const st = JSON.parse(raw);
+    if (!st || typeof st !== 'object') return;
+
+    if (Array.isArray(st.hiddenIndices) && st.hiddenIndices.length > 0) {
+      st.hiddenIndices.forEach((idx) => {
+        if (idx >= 0 && idx < meshList.length) {
+          meshList[idx].userData._userHidden = true;
+          meshList[idx].visible = false;
+        }
+      });
+    }
+
+    const sc = st.sectionCut;
+    if (sc && sc.active && !modelBBox.isEmpty()) {
+      ['x', 'y', 'z'].forEach((axis) => {
+        clipInverts[axis] = (sc.inverts && sc.inverts[axis] === 1) ? 1 : -1;
+        if (sc.active[axis] && typeof sc.coords?.[axis] === 'number' && isFinite(sc.coords[axis])) {
+          clipActiveState[axis] = true;
+          clipCoords[axis] = sc.coords[axis];
+          const inv = clipInverts[axis];
+          if (axis === 'x') clipPlanes.x.normal.set(inv, 0, 0);
+          else if (axis === 'y') clipPlanes.y.normal.set(0, inv, 0);
+          else clipPlanes.z.normal.set(0, 0, inv);
+          clipPlanes[axis].constant = (inv < 0) ? sc.coords[axis] : -sc.coords[axis];
+        }
+      });
+
+      if (clipActiveState.x || clipActiveState.y || clipActiveState.z) {
+        applyCompoundClippingPlanes();
+      }
+
+      if (sc.currentCutAxis && ['x', 'y', 'z'].includes(sc.currentCutAxis)) {
+        currentCutAxis = sc.currentCutAxis;
+      }
+      syncSectionCutUI(currentCutAxis);
+    }
+  } catch (e) {}
+}
 
 function initDB() {
   return new Promise((resolve, reject) => {
@@ -143,6 +255,7 @@ async function getAllRecentModels() {
 }
 
 async function deleteModelFromStorage(name) {
+  try { localStorage.removeItem(getModelStateKey(name)); } catch (e) {}
   if (!dbAvailable) return;
   return new Promise((resolve) => {
     try {
@@ -166,6 +279,13 @@ function encodeModelToBinaryVTS() {
   return getVtsCore().encode(meshList);
 }
 
+function finalizeLoadedModel() {
+  calibrateModelView();
+  applyCurrentProfileToMeshes();
+  restoreCurrentModelViewState();
+  populateColorPalette();
+}
+
 function loadBinaryVTSBuffer(buffer) {
   const parts = getVtsCore().decode(buffer);
   clearModelScene();
@@ -176,7 +296,7 @@ function loadBinaryVTSBuffer(buffer) {
 
     let obj3d;
     if (p.isLineSegments) {
-      obj3d = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: p.color, linewidth: 1.5 }));
+      obj3d = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: p.color, linewidth: 1 }));
     } else {
       geom.computeVertexNormals();
       obj3d = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
@@ -188,16 +308,14 @@ function loadBinaryVTSBuffer(buffer) {
     obj3d.userData = {
       name: p.name, layerName: p.layer, cogWeight: p.cogWeight,
       cogThickness: p.cogThickness || '', cogDesc: p.cogDesc,
-      originalColor: p.color, trueOriginalColor: p.color
+      originalColor: p.color, trueOriginalColor: p.color, _userHidden: false
     };
 
     modelRoot.add(obj3d);
     meshList.push(obj3d);
   });
 
-  calibrateModelView();
-  applyCurrentProfileToMeshes();
-  populateColorPalette();
+  finalizeLoadedModel();
 }
 
 function computeMeshCentroid(mesh) {
@@ -428,7 +546,7 @@ function updateZoomAdaptiveEdges() {
 
 function animate() {
   requestAnimationFrame(animate);
-  if (controls) controls.update();
+  if (controls && controls.enabled && !isInspectingLoupe) controls.update();
   updateZoomAdaptiveEdges();
   updatePinSizes();
   if (renderer && scene && camera) renderer.render(scene, camera);
@@ -448,8 +566,7 @@ function clearModelScene() {
   while (modelRoot.children.length > 0) {
     const child = modelRoot.children[0];
     if (child.userData) child.userData._sharpSnapCache = null;
-    if (child.geometry) child.geometry.dispose();
-    if (child.material) child.material.dispose();
+    disposeObj3D(child);
     modelRoot.remove(child);
   }
   meshList = [];
@@ -468,11 +585,122 @@ function clearModelScene() {
   clearCoordinatePoint();
   clearAngleMeasurement();
   clearDimensionHelper();
-  resetAllClippingPlanes();
+  resetAllClippingPlanes(false);
   selectedObject = null;
   selectedLocalBox = null;
   const banner = document.getElementById('cog-prompt-banner');
   if (banner) banner.style.display = 'none';
+}
+
+// Coplanar-aware feature edge extractor: ignores flat internal DXF triangulation lines
+// even when adjacent 3DFACE triangles have opposite winding normals or minor float drift.
+function extractTrueFeatureEdges(geometry, thresholdDeg = 28) {
+  const pos = geometry && geometry.attributes && geometry.attributes.position;
+  if (!pos || pos.count < 3) return { edges: new Float32Array(0), corners: new Float32Array(0) };
+
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const diag = geometry.boundingBox ? geometry.boundingBox.getSize(new THREE.Vector3()).length() : 1000;
+  const tol = Math.max(diag * 2e-5, 1e-4);
+  const invTol = 1 / tol;
+  const cosThresh = Math.cos(THREE.MathUtils.degToRad(thresholdDeg));
+
+  const idx = geometry.index;
+  const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+
+  const vertMap = new Map();
+  const ux = [], uy = [], uz = [];
+  const getVid = (i) => {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const key = `${Math.round(x * invTol)}_${Math.round(y * invTol)}_${Math.round(z * invTol)}`;
+    let id = vertMap.get(key);
+    if (id === undefined) {
+      id = ux.length;
+      vertMap.set(key, id);
+      ux.push(x); uy.push(y); uz.push(z);
+    }
+    return id;
+  };
+
+  const STRIDE = 16777216;
+  const edgeMap = new Map();
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = idx ? idx.getX(t * 3) : t * 3;
+    const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+
+    const a = getVid(i0), b = getVid(i1), c = getVid(i2);
+    if (a === b || b === c || c === a) continue;
+
+    const e1x = ux[b] - ux[a], e1y = uy[b] - uy[a], e1z = uz[b] - uz[a];
+    const e2x = ux[c] - ux[a], e2y = uy[c] - uy[a], e2z = uz[c] - uz[a];
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const lenSq = nx * nx + ny * ny + nz * nz;
+    if (lenSq < 1e-12) continue;
+    const invLen = 1 / Math.sqrt(lenSq);
+    nx *= invLen; ny *= invLen; nz *= invLen;
+
+    const triEdges = [[a, b], [b, c], [c, a]];
+    for (let k = 0; k < 3; k++) {
+      const p = triEdges[k][0], q = triEdges[k][1];
+      const u = p < q ? p : q;
+      const v = p < q ? q : p;
+      const eKey = u * STRIDE + v;
+      const rec = edgeMap.get(eKey);
+      if (!rec) {
+        edgeMap.set(eKey, { u, v, nx, ny, nz, count: 1, isSharp: false });
+      } else {
+        rec.count++;
+        if (!rec.isSharp) {
+          const absDot = Math.abs(rec.nx * nx + rec.ny * ny + rec.nz * nz);
+          if (absDot <= cosThresh) rec.isSharp = true;
+        }
+      }
+    }
+  }
+
+  const edgeCoords = [];
+  const adjDirs = new Map();
+  const pushAdj = (vid, dx, dy, dz) => {
+    let arr = adjDirs.get(vid);
+    if (!arr) { arr = []; adjDirs.set(vid, arr); }
+    arr.push(dx, dy, dz);
+  };
+
+  edgeMap.forEach((rec) => {
+    if (rec.count === 1 || rec.isSharp) {
+      const ax = ux[rec.u], ay = uy[rec.u], az = uz[rec.u];
+      const bx = ux[rec.v], by = uy[rec.v], bz = uz[rec.v];
+      edgeCoords.push(ax, ay, az, bx, by, bz);
+
+      const dx = bx - ax, dy = by - ay, dz = bz - az;
+      const l = Math.hypot(dx, dy, dz);
+      if (l > 1e-8) {
+        const inv = 1 / l;
+        pushAdj(rec.u, dx * inv, dy * inv, dz * inv);
+        pushAdj(rec.v, -dx * inv, -dy * inv, -dz * inv);
+      }
+    }
+  });
+
+  // Keep only true geometric corners (skip redundant mid-line vertices on straight plate edges)
+  const cornerCoords = [];
+  adjDirs.forEach((dirs, vid) => {
+    const deg = dirs.length / 3;
+    let isCorner = (deg !== 2);
+    if (deg === 2) {
+      const dot = Math.abs(dirs[0] * dirs[3] + dirs[1] * dirs[4] + dirs[2] * dirs[5]);
+      if (dot < 0.996) isCorner = true;
+    }
+    if (isCorner) cornerCoords.push(ux[vid], uy[vid], uz[vid]);
+  });
+
+  return {
+    edges: new Float32Array(edgeCoords),
+    corners: new Float32Array(cornerCoords)
+  };
 }
 
 function buildPartEdgeLines() {
@@ -500,7 +728,13 @@ function buildPartEdgeLines() {
     const pos = m.geometry.attributes.position;
     if (!pos || pos.count > 120000) return;
 
-    const line = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 48), sharedEdgeMaterial);
+    const feat = extractTrueFeatureEdges(m.geometry, 30);
+    m.userData._sharpSnapCache = feat;
+    if (feat.edges.length < 6) return;
+
+    const edgesGeom = new THREE.BufferGeometry();
+    edgesGeom.setAttribute('position', new THREE.BufferAttribute(feat.edges, 3));
+    const line = new THREE.LineSegments(edgesGeom, sharedEdgeMaterial);
     m.add(line);
     edgeLinesList.push(line);
   });
@@ -552,15 +786,14 @@ function load3ddBuffer(textData, fileName) {
         mesh.userData = {
           name: obj.partName, layerName: obj.panelName, cogWeight: obj.cogWeight,
           cogThickness: obj.cogThickness || '', cogDesc: obj.cogDesc, partType: obj.partType,
-          originalColor: obj.originalHex, trueOriginalColor: obj.originalHex
+          originalColor: obj.originalHex, trueOriginalColor: obj.originalHex, _userHidden: false
         };
 
         modelRoot.add(mesh);
         meshList.push(mesh);
       });
 
-      calibrateModelView();
-      applyCurrentProfileToMeshes();
+      finalizeLoadedModel();
       applyAutoColorState(!useOriginalColors);
 
       setTimeout(async () => {
@@ -591,7 +824,7 @@ function loadDxfBuffer(textData, fileName) {
       const layerTable = (dxf.tables && dxf.tables.layer && dxf.tables.layer.layers)
         ? dxf.tables.layer.layers
         : (dxf.tables && dxf.tables.layers) ? dxf.tables.layers : {};
-      
+
       Object.keys(layerTable).forEach(k => {
         const lyr = layerTable[k];
         if (lyr) {
@@ -696,7 +929,9 @@ function loadDxfBuffer(textData, fileName) {
         }
       });
 
+      const hasAnySolidFaces = Object.values(partBuckets).some(b => b.faceCoords.length > 0);
       let loadedCount = 0;
+
       Object.keys(partBuckets).forEach(k => {
         const item = partBuckets[k];
         if (item.faceCoords.length > 0) {
@@ -708,17 +943,18 @@ function loadDxfBuffer(textData, fileName) {
             color: item.color, roughness: 0.35, metalness: 0.25, side: THREE.DoubleSide,
             polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
           }));
-          mesh.userData = { name: item.name, layerName: item.layer, originalColor: item.color, trueOriginalColor: item.color };
+          mesh.userData = { name: item.name, layerName: item.layer, originalColor: item.color, trueOriginalColor: item.color, _userHidden: false };
           modelRoot.add(mesh);
           meshList.push(mesh);
           loadedCount++;
         }
 
-        if (item.lineCoords.length > 0) {
+        // Only attach DXF wireframe lines when the DXF has no 3D solid faces (prevents wireframe clutter)
+        if (!hasAnySolidFaces && item.lineCoords.length > 0) {
           const geom = new THREE.BufferGeometry();
           geom.setAttribute('position', new THREE.Float32BufferAttribute(item.lineCoords, 3));
-          const lineSegments = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: item.color, linewidth: 1.5 }));
-          lineSegments.userData = { name: `${item.name}_Frame`, layerName: item.layer, originalColor: item.color, trueOriginalColor: item.color };
+          const lineSegments = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: item.color, linewidth: 1 }));
+          lineSegments.userData = { name: `${item.name}_Frame`, layerName: item.layer, originalColor: item.color, trueOriginalColor: item.color, _userHidden: false };
           modelRoot.add(lineSegments);
           meshList.push(lineSegments);
           loadedCount++;
@@ -727,9 +963,7 @@ function loadDxfBuffer(textData, fileName) {
 
       if (loadedCount === 0) throw new Error('DXF did not contain 3D Face or Frame geometry.');
 
-      calibrateModelView();
-      applyCurrentProfileToMeshes();
-      populateColorPalette();
+      finalizeLoadedModel();
 
       setTimeout(async () => {
         try {
@@ -764,7 +998,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
     result.meshes.forEach((m, idx) => {
       if (!m.attributes || !m.attributes.position || !m.attributes.position.array) return;
 
-      let geom = new THREE.BufferGeometry();
+      const geom = new THREE.BufferGeometry();
       geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(m.attributes.position.array), 3));
 
       if (m.attributes.normal && m.attributes.normal.array) {
@@ -773,7 +1007,6 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
 
       if (m.index && m.index.array && m.index.array.length > 0) {
         geom.setIndex(new THREE.BufferAttribute(new Uint32Array(m.index.array), 1));
-        geom = geom.toNonIndexed();
       }
 
       if (!geom.attributes.normal) geom.computeVertexNormals();
@@ -790,7 +1023,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
       mesh.userData = {
         name: m.name || `CAD_Part_${idx + 1}`,
         layerName: isStep ? 'STEP_Body' : 'IGES_Surface',
-        originalColor: hexVal, trueOriginalColor: hexVal
+        originalColor: hexVal, trueOriginalColor: hexVal, _userHidden: false
       };
 
       modelRoot.add(mesh);
@@ -799,9 +1032,7 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
 
     if (meshList.length === 0) throw new Error('No renderable solid bodies found in this CAD file.');
 
-    calibrateModelView();
-    applyCurrentProfileToMeshes();
-    populateColorPalette();
+    finalizeLoadedModel();
 
     setTimeout(async () => {
       try {
@@ -912,7 +1143,7 @@ function loadRhinoDoc(doc, originalFileName) {
           threeMesh.userData = {
             name: attr ? (attr.name || `Unit_Part_${i + 1}`) : `Unit_Part_${i + 1}`,
             layerName: (attr && attr.layerIndex !== undefined) ? (layerNameMap[attr.layerIndex] || `Layer ${attr.layerIndex}`) : 'Default',
-            originalColor: hexVal, trueOriginalColor: hexVal
+            originalColor: hexVal, trueOriginalColor: hexVal, _userHidden: false
           };
 
           modelRoot.add(threeMesh);
@@ -927,9 +1158,7 @@ function loadRhinoDoc(doc, originalFileName) {
       return;
     }
 
-    calibrateModelView();
-    applyCurrentProfileToMeshes();
-    populateColorPalette();
+    finalizeLoadedModel();
 
     const cogBanner = document.getElementById('cog-prompt-banner');
     if (cogBanner) cogBanner.style.display = 'block';
@@ -967,12 +1196,12 @@ function convertRhinoMeshToThree(rMesh) {
 }
 
 function showTemporaryPivotPin(worldPos) {
-  if (pivotIndicatorPin) { pointMarkersGroup.remove(pivotIndicatorPin); pivotIndicatorPin = null; }
+  if (pivotIndicatorPin) { pointMarkersGroup.remove(pivotIndicatorPin); disposeObj3D(pivotIndicatorPin); pivotIndicatorPin = null; }
   if (pivotIndicatorTimer) clearTimeout(pivotIndicatorTimer);
 
   pivotIndicatorPin = createScreenSpacePin(worldPos, 0x10b981);
   pivotIndicatorTimer = setTimeout(() => {
-    if (pivotIndicatorPin) { pointMarkersGroup.remove(pivotIndicatorPin); pivotIndicatorPin = null; }
+    if (pivotIndicatorPin) { pointMarkersGroup.remove(pivotIndicatorPin); disposeObj3D(pivotIndicatorPin); pivotIndicatorPin = null; }
   }, 1200);
 }
 
@@ -1088,36 +1317,41 @@ function getSharpSnapData(m) {
   if (!m || !m.geometry) return null;
   if (m.userData._sharpSnapCache) return m.userData._sharpSnapCache;
 
-  let edgeArray = null;
   if (m.isLineSegments) {
     const posAttr = m.geometry.attributes && m.geometry.attributes.position;
     if (!posAttr || posAttr.count < 2) return null;
-    edgeArray = new Float32Array(posAttr.array);
-  } else if (m.isMesh) {
-    const eg = new THREE.EdgesGeometry(m.geometry, 28);
-    const posAttr = eg.attributes && eg.attributes.position;
-    if (posAttr && posAttr.count >= 2) edgeArray = new Float32Array(posAttr.array);
-    eg.dispose();
-  }
-
-  if (!edgeArray || edgeArray.length < 6) {
-    m.userData._sharpSnapCache = { edges: new Float32Array(0), corners: new Float32Array(0) };
+    const edgeArray = new Float32Array(posAttr.array);
+    const cornerMap = new Set(), cornerList = [];
+    for (let i = 0; i < edgeArray.length; i += 3) {
+      const x = edgeArray[i], y = edgeArray[i + 1], z = edgeArray[i + 2];
+      const key = `${Math.round(x * 20)}_${Math.round(y * 20)}_${Math.round(z * 20)}`;
+      if (!cornerMap.has(key)) { cornerMap.add(key); cornerList.push(x, y, z); }
+    }
+    m.userData._sharpSnapCache = { edges: edgeArray, corners: new Float32Array(cornerList) };
     return m.userData._sharpSnapCache;
   }
 
-  const cornerMap = new Set();
-  const cornerList = [];
-  for (let i = 0; i < edgeArray.length; i += 3) {
-    const x = edgeArray[i], y = edgeArray[i + 1], z = edgeArray[i + 2];
-    const key = `${Math.round(x * 20)}_${Math.round(y * 20)}_${Math.round(z * 20)}`;
-    if (!cornerMap.has(key)) {
-      cornerMap.add(key);
-      cornerList.push(x, y, z);
-    }
+  if (m.isMesh) {
+    m.userData._sharpSnapCache = extractTrueFeatureEdges(m.geometry, 28);
+    return m.userData._sharpSnapCache;
   }
+  return null;
+}
 
-  m.userData._sharpSnapCache = { edges: edgeArray, corners: new Float32Array(cornerList) };
-  return m.userData._sharpSnapCache;
+function getMeasureAlignment(p1, p2, isPerpSnap = false) {
+  if (!p1 || !p2) return { axis: null, color: 0xf59e0b, css: '#f59e0b', label: '' };
+  const dx = Math.abs(p2.x - p1.x);
+  const dy = Math.abs(p2.y - p1.y);
+  const dz = Math.abs(p2.z - p1.z);
+  const dist = p1.distanceTo(p2);
+  if (dist < 1e-4) return { axis: null, color: 0xf59e0b, css: '#f59e0b', label: '' };
+
+  const tol = Math.max(dist * 0.009, 0.8);
+  if (dy <= tol && dz <= tol) return { axis: 'X', color: 0x0284c7, css: '#38bdf8', label: '⊥ X' };
+  if (dx <= tol && dz <= tol) return { axis: 'Y', color: 0x10b981, css: '#10b981', label: '⊥ Y' };
+  if (dx <= tol && dy <= tol) return { axis: 'Z', color: 0xf43f5e, css: '#f43f5e', label: '⊥ Z' };
+  if (isPerpSnap) return { axis: 'PERP', color: 0xa855f7, css: '#a855f7', label: '⊥ 90°' };
+  return { axis: null, color: 0xf59e0b, css: '#f59e0b', label: '' };
 }
 
 function findMagneticSnapPoint(screenX, screenY) {
@@ -1128,10 +1362,14 @@ function findMagneticSnapPoint(screenX, screenY) {
   const raycaster = new THREE.Raycaster();
   raycaster.setFromCamera(new THREE.Vector2((relX / rect.width) * 2 - 1, -(relY / rect.height) * 2 + 1), camera);
 
-  const visibleMeshes = meshList.filter(m => m.visible);
-  if (visibleMeshes.length === 0) return null;
+  const visibleAll = meshList.filter(m => m.visible);
+  if (visibleAll.length === 0) return null;
 
-  const hits = raycaster.intersectObjects(visibleMeshes, false);
+  // Prefer solid meshes for snapping so stray DXF wireframe lines never steal dimension snaps
+  const solidMeshes = visibleAll.filter(m => m.isMesh);
+  const snapTargets = solidMeshes.length > 0 ? solidMeshes : visibleAll;
+
+  const hits = raycaster.intersectObjects(snapTargets, false);
   const primaryHit = hits.length > 0 ? hits[0] : null;
   const frontHitDist = primaryHit ? primaryHit.distance : Infinity;
 
@@ -1150,8 +1388,8 @@ function findMagneticSnapPoint(screenX, screenY) {
   const modelSize = !modelBBox.isEmpty() ? modelBBox.getSize(new THREE.Vector3()).length() : 5000;
   const rayMargin = Math.max(modelSize * 0.015, 25);
 
-  for (let i = 0; i < visibleMeshes.length; i++) {
-    const m = visibleMeshes[i];
+  for (let i = 0; i < snapTargets.length; i++) {
+    const m = snapTargets[i];
     if (addedSet.has(m) || !m.geometry) continue;
     if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
     if (!m.geometry.boundingSphere) continue;
@@ -1163,12 +1401,15 @@ function findMagneticSnapPoint(screenX, screenY) {
     }
   }
 
-  const CORNER_MAX_PX = 20, EDGE_MAX_PX = 16;
+  const CORNER_MAX_PX = 18, EDGE_MAX_PX = 15, PERP_MAX_PX = 14;
   let bestCornerScore = CORNER_MAX_PX, bestCornerPt = null, bestCornerObj = null;
+  let bestPerpScore = PERP_MAX_PX, bestPerpPt = null, bestPerpObj = null;
   let bestEdgeScore = EDGE_MAX_PX, bestEdgePt = null, bestEdgeObj = null;
 
+  const measureRefPt = (currentMode === 'measure' && measurePoints.length === 1) ? measurePoints[0] : null;
   const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vProj = new THREE.Vector3();
   const ptOnRay = new THREE.Vector3(), ptOnSeg = new THREE.Vector3();
+  const segDir = new THREE.Vector3(), p1ToA = new THREE.Vector3(), ptPerp = new THREE.Vector3();
 
   for (let mIdx = 0; mIdx < candidateMeshes.length; mIdx++) {
     const m = candidateMeshes[mIdx];
@@ -1203,12 +1444,37 @@ function findMagneticSnapPoint(screenX, screenY) {
       if (isFinite(frontHitDist) && camera.position.distanceTo(ptOnSeg) > frontHitDist + 35) continue;
 
       vProj.copy(ptOnSeg).project(camera);
-      if (vProj.z < -1 || vProj.z > 1) continue;
+      if (vProj.z >= -1 && vProj.z <= 1) {
+        const pxDist = Math.hypot(((vProj.x + 1) * rect.width) * 0.5 - relX, ((-vProj.y + 1) * rect.height) * 0.5 - relY);
+        if (pxDist < EDGE_MAX_PX) {
+          const score = pxDist - (isPrimaryObj ? 1.2 : 0);
+          if (score < bestEdgeScore) { bestEdgeScore = score; bestEdgePt = ptOnSeg.clone(); bestEdgeObj = m; }
+        }
+      }
 
-      const pxDist = Math.hypot(((vProj.x + 1) * rect.width) * 0.5 - relX, ((-vProj.y + 1) * rect.height) * 0.5 - relY);
-      if (pxDist < EDGE_MAX_PX) {
-        const score = pxDist - (isPrimaryObj ? 1.2 : 0);
-        if (score < bestEdgeScore) { bestEdgeScore = score; bestEdgePt = ptOnSeg.clone(); bestEdgeObj = m; }
+      // Square / Perpendicular foot assist when picking P2 in Linear Measure mode
+      if (measureRefPt) {
+        segDir.subVectors(vB, vA);
+        const segLenSq = segDir.lengthSq();
+        if (segLenSq > 1e-6) {
+          p1ToA.subVectors(measureRefPt, vA);
+          const tPerp = p1ToA.dot(segDir) / segLenSq;
+          if (tPerp >= 0.005 && tPerp <= 0.995) {
+            ptPerp.copy(vA).addScaledVector(segDir, tPerp);
+            if (ptPerp.distanceToSquared(measureRefPt) > 1e-4) {
+              if (!isFinite(frontHitDist) || camera.position.distanceTo(ptPerp) <= frontHitDist + 35) {
+                vProj.copy(ptPerp).project(camera);
+                if (vProj.z >= -1 && vProj.z <= 1) {
+                  const pPx = Math.hypot(((vProj.x + 1) * rect.width) * 0.5 - relX, ((-vProj.y + 1) * rect.height) * 0.5 - relY);
+                  if (pPx < PERP_MAX_PX) {
+                    const pScore = pPx - (isPrimaryObj ? 1.5 : 0);
+                    if (pScore < bestPerpScore) { bestPerpScore = pScore; bestPerpPt = ptPerp.clone(); bestPerpObj = m; }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -1225,10 +1491,45 @@ function findMagneticSnapPoint(screenX, screenY) {
     return null;
   };
 
-  if (bestCornerPt) return { point: bestCornerPt, object: bestCornerObj, faceNormal: getHitNormal(bestCornerObj), snapType: 'corner', isCorner: true };
-  if (bestEdgePt) return { point: bestEdgePt, object: bestEdgeObj, faceNormal: getHitNormal(bestEdgeObj), snapType: 'edge', isCorner: false };
-  if (primaryHit) return { point: primaryHit.point.clone(), object: primaryHit.object, faceNormal: getHitNormal(primaryHit.object), snapType: 'surface', isCorner: false };
+  if (bestCornerPt) return { point: bestCornerPt, object: bestCornerObj, faceNormal: getHitNormal(bestCornerObj), snapType: 'corner', isCorner: true, isPerp: false };
+  if (bestPerpPt) return { point: bestPerpPt, object: bestPerpObj, faceNormal: getHitNormal(bestPerpObj), snapType: 'edge', isCorner: false, isPerp: true };
+  if (bestEdgePt) return { point: bestEdgePt, object: bestEdgeObj, faceNormal: getHitNormal(bestEdgeObj), snapType: 'edge', isCorner: false, isPerp: false };
+  if (primaryHit) return { point: primaryHit.point.clone(), object: primaryHit.object, faceNormal: getHitNormal(primaryHit.object), snapType: 'surface', isCorner: false, isPerp: false };
   return null;
+}
+
+// ── Anti-Twist Camera Lock for Loupe Activation ──
+function captureLoupeCameraSnapshot() {
+  if (!camera || !controls) return;
+  loupeSavedCamPos.copy(camera.position);
+  loupeSavedTarget.copy(controls.target);
+  loupeSavedUp.copy(camera.up);
+  hasLoupeCamSnapshot = true;
+}
+
+function lockCameraToLoupeSnapshot() {
+  if (!camera || !controls) return;
+  controls.enabled = false;
+  if (hasLoupeCamSnapshot) {
+    camera.position.copy(loupeSavedCamPos);
+    controls.target.copy(loupeSavedTarget);
+    camera.up.copy(loupeSavedUp);
+  }
+  const prevDamp = controls.enableDamping;
+  controls.enableDamping = false;
+  if (typeof controls.saveState === 'function' && typeof controls.reset === 'function') {
+    controls.saveState();
+    controls.reset();
+  } else {
+    controls.update();
+  }
+  if (hasLoupeCamSnapshot) {
+    camera.position.copy(loupeSavedCamPos);
+    controls.target.copy(loupeSavedTarget);
+    camera.up.copy(loupeSavedUp);
+    camera.lookAt(controls.target);
+  }
+  controls.enableDamping = prevDamp;
 }
 
 function hideHoldRing() {
@@ -1303,6 +1604,11 @@ function renderLoupe(screenX, screenY) {
   const snap = findMagneticSnapPoint(screenX, screenY);
   activeSnappedPoint = snap || null;
 
+  let alignInfo = null;
+  if (currentMode === 'measure' && measurePoints.length === 1) {
+    alignInfo = updateMeasurePreview(snap);
+  }
+
   let cxCss = screenX - rect.left;
   let cyCss = screenY - rect.top;
   if (snap) {
@@ -1353,9 +1659,11 @@ function renderLoupe(screenX, screenY) {
     [c - arm, c, c - gap, c], [c + gap, c, c + arm, c],
     [c, c - arm, c, c - gap], [c, c + gap, c, c + arm]
   ];
+  const crossCol = (alignInfo && alignInfo.axis) ? alignInfo.css : '#38bdf8';
+
   ctx.save();
   ctx.lineCap = 'round';
-  [[isDarkMode ? '#000000' : '#ffffff', 3.4 * u], ['#38bdf8', 1.6 * u]].forEach(([col, w]) => {
+  [[isDarkMode ? '#000000' : '#ffffff', 3.4 * u], [crossCol, 1.6 * u]].forEach(([col, w]) => {
     ctx.strokeStyle = col;
     ctx.lineWidth = w;
     ctx.beginPath();
@@ -1364,7 +1672,9 @@ function renderLoupe(screenX, screenY) {
   });
 
   if (snap) {
-    const symCol = snap.snapType === 'corner' ? '#10b981' : snap.snapType === 'edge' ? '#0284c7' : '#f59e0b';
+    const symCol = (alignInfo && alignInfo.axis)
+      ? alignInfo.css
+      : (snap.snapType === 'corner' ? '#10b981' : snap.snapType === 'edge' ? '#0284c7' : '#f59e0b');
     [[isDarkMode ? '#000000' : '#ffffff', 4.5 * u], [symCol, 2.3 * u]].forEach(([col, w]) => {
       ctx.strokeStyle = col;
       ctx.lineWidth = w;
@@ -1383,12 +1693,27 @@ function renderLoupe(screenX, screenY) {
       ctx.stroke();
     });
   }
+
+  if (alignInfo && alignInfo.label) {
+    ctx.font = `800 ${Math.round(11 * u)}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const bw = 46 * u, bh = 18 * u, bx = c - bw / 2, by = 12 * u;
+    ctx.fillStyle = 'rgba(15,23,42,0.88)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = alignInfo.css;
+    ctx.lineWidth = 1.4 * u;
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.fillStyle = alignInfo.css;
+    ctx.fillText(alignInfo.label, c, by + bh / 2);
+  }
   ctx.restore();
 }
 
 function hideLoupe() {
   cancelPickTimer();
   isInspectingLoupe = false;
+  clearMeasurePreview();
   const loupeEl = document.getElementById('magnifier-loupe');
   if (loupeEl) loupeEl.style.display = 'none';
 }
@@ -1409,7 +1734,8 @@ function populateColorPalette() {
     dot.style.background = '#' + hex.toString(16).padStart(6, '0');
     dot.addEventListener('click', () => {
       selectedColorDotHex = hex;
-      document.getElementById('swatch-picker').style.display = 'block';
+      const sp = document.getElementById('swatch-picker');
+      if (sp) sp.style.display = 'block';
     });
     dotsContainer.appendChild(dot);
   });
@@ -1478,7 +1804,8 @@ function setupColorPaletteEvents() {
       });
 
       populateColorPalette();
-      document.getElementById('swatch-picker').style.display = 'none';
+      const sp = document.getElementById('swatch-picker');
+      if (sp) sp.style.display = 'none';
 
       if (currentLoadedFileName) {
         try {
@@ -1509,27 +1836,28 @@ function applyXrayStage(stage) {
     : { shellMeshes: meshList, structureMeshes: [] };
 
   const hasBothGroups = shellMeshes.length > 0 && structureMeshes.length > 0;
+  const isAllowed = (m) => !(m.userData && m.userData._userHidden);
 
   if (stage === 0) {
-    meshList.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
+    meshList.forEach(m => { m.visible = isAllowed(m); setMeshTransparency(m, false, 1.0); });
     if (btnXray) { btnXray.innerText = 'MODE'; btnXray.classList.remove('active-xray'); }
   } else if (stage === 1) {
     if (hasBothGroups) {
-      shellMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, true, 0.22); });
-      structureMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
+      shellMeshes.forEach(m => { m.visible = isAllowed(m); setMeshTransparency(m, true, 0.22); });
+      structureMeshes.forEach(m => { m.visible = isAllowed(m); setMeshTransparency(m, false, 1.0); });
     } else {
-      meshList.forEach(m => { m.visible = true; setMeshTransparency(m, true, 0.35); });
+      meshList.forEach(m => { m.visible = isAllowed(m); setMeshTransparency(m, true, 0.35); });
     }
     if (btnXray) { btnXray.innerText = 'X-RAY'; btnXray.classList.add('active-xray'); }
   } else if (stage === 2) {
     if (!hasBothGroups) { applyXrayStage(0); return; }
-    shellMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
+    shellMeshes.forEach(m => { m.visible = isAllowed(m); setMeshTransparency(m, false, 1.0); });
     structureMeshes.forEach(m => { m.visible = false; });
     if (btnXray) { btnXray.innerText = 'SHELL'; btnXray.classList.add('active-xray'); }
   } else if (stage === 3) {
     if (!hasBothGroups) { applyXrayStage(0); return; }
     shellMeshes.forEach(m => { m.visible = false; });
-    structureMeshes.forEach(m => { m.visible = true; setMeshTransparency(m, false, 1.0); });
+    structureMeshes.forEach(m => { m.visible = isAllowed(m); setMeshTransparency(m, false, 1.0); });
     if (btnXray) { btnXray.innerText = 'STRUCT'; btnXray.classList.add('active-xray'); }
   }
 }
@@ -1611,63 +1939,123 @@ function syncAllLockButtonsUI() {
   });
 }
 
-function registerMeasurementPoint(worldPt) {
+function updateMeasureAxisHighlight(align) {
+  const distEl = document.getElementById('val-dist');
+  const dxEl = document.getElementById('val-dx');
+  const dyEl = document.getElementById('val-dy');
+  const dzEl = document.getElementById('val-dz');
+  if (dxEl) dxEl.style.color = '';
+  if (dyEl) dyEl.style.color = '';
+  if (dzEl) dzEl.style.color = '';
+  if (distEl) distEl.style.color = (align && align.axis) ? align.css : '#0284c7';
+  if (!align || !align.axis) return;
+  if (align.axis === 'X' && dxEl) dxEl.style.color = align.css;
+  else if (align.axis === 'Y' && dyEl) dyEl.style.color = align.css;
+  else if (align.axis === 'Z' && dzEl) dzEl.style.color = align.css;
+}
+
+function clearMeasurePreview() {
+  if (measurePreviewLine) {
+    scene.remove(measurePreviewLine);
+    disposeObj3D(measurePreviewLine);
+    measurePreviewLine = null;
+  }
+}
+
+function updateMeasurePreview(snap) {
+  if (currentMode !== 'measure' || measurePoints.length !== 1 || !snap || !snap.point) {
+    clearMeasurePreview();
+    return null;
+  }
+  const p1 = measurePoints[0], p2 = snap.point;
+  const align = getMeasureAlignment(p1, p2, Boolean(snap.isPerp));
+
+  if (!measurePreviewLine) {
+    measurePreviewLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([p1, p2]),
+      new THREE.LineBasicMaterial({ color: align.color, linewidth: 1, depthTest: false })
+    );
+    measurePreviewLine.renderOrder = 999;
+    scene.add(measurePreviewLine);
+  } else {
+    const pos = measurePreviewLine.geometry.attributes.position;
+    pos.setXYZ(0, p1.x, p1.y, p1.z);
+    pos.setXYZ(1, p2.x, p2.y, p2.z);
+    pos.needsUpdate = true;
+    measurePreviewLine.material.color.setHex(align.color);
+  }
+
+  setElText('val-dist', p1.distanceTo(p2).toFixed(1));
+  setElText('val-dx', Math.abs(p2.x - p1.x).toFixed(1));
+  setElText('val-dy', Math.abs(p2.y - p1.y).toFixed(1));
+  setElText('val-dz', Math.abs(p2.z - p1.z).toFixed(1));
+  updateMeasureAxisHighlight(align);
+  return align;
+}
+
+function registerMeasurementPoint(worldPt, isPerpSnap = false) {
   if (measurePoints.length >= 2) clearMeasurements();
-  measurePoints.push(worldPt);
-  pinMarkers.push(createScreenSpacePin(worldPt, 0x0284c7));
+  clearMeasurePreview();
+  measurePoints.push(worldPt.clone());
 
   if (measurePoints.length === 1) {
-    const p1Disp = document.getElementById('p1-coords-display');
-    if (p1Disp) p1Disp.innerText = `P1: [${worldPt.x.toFixed(1)}, ${worldPt.y.toFixed(1)}, ${worldPt.z.toFixed(1)}]`;
+    pinMarkers.push(createScreenSpacePin(worldPt, 0x0284c7));
+    setElText('p1-coords-display', `P1: [${worldPt.x.toFixed(1)}, ${worldPt.y.toFixed(1)}, ${worldPt.z.toFixed(1)}]`);
   } else if (measurePoints.length === 2) {
-    const p2Disp = document.getElementById('p2-coords-display');
-    if (p2Disp) p2Disp.innerText = `P2: [${worldPt.x.toFixed(1)}, ${worldPt.y.toFixed(1)}, ${worldPt.z.toFixed(1)}]`;
+    const [p1, p2] = measurePoints;
+    const align = getMeasureAlignment(p1, p2, isPerpSnap);
+    pinMarkers.push(createScreenSpacePin(worldPt, align.color));
+    setElText('p2-coords-display', `P2: [${worldPt.x.toFixed(1)}, ${worldPt.y.toFixed(1)}, ${worldPt.z.toFixed(1)}]`);
 
     measureLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(measurePoints),
-      new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 2, depthTest: false })
+      new THREE.LineBasicMaterial({ color: align.color, linewidth: 1, depthTest: false })
     );
+    measureLine.renderOrder = 999;
     scene.add(measureLine);
 
-    const [p1, p2] = measurePoints;
-    document.getElementById('val-dist').innerText = p1.distanceTo(p2).toFixed(1);
-    document.getElementById('val-dx').innerText = Math.abs(p2.x - p1.x).toFixed(1);
-    document.getElementById('val-dy').innerText = Math.abs(p2.y - p1.y).toFixed(1);
-    document.getElementById('val-dz').innerText = Math.abs(p2.z - p1.z).toFixed(1);
+    setElText('val-dist', p1.distanceTo(p2).toFixed(1));
+    setElText('val-dx', Math.abs(p2.x - p1.x).toFixed(1));
+    setElText('val-dy', Math.abs(p2.y - p1.y).toFixed(1));
+    setElText('val-dz', Math.abs(p2.z - p1.z).toFixed(1));
+    updateMeasureAxisHighlight(align);
   }
 }
 
 function clearMeasurements() {
-  pinMarkers.forEach(p => pointMarkersGroup.remove(p));
+  clearMeasurePreview();
+  pinMarkers.forEach(p => { pointMarkersGroup.remove(p); disposeObj3D(p); });
   pinMarkers = [];
-  if (measureLine) { scene.remove(measureLine); measureLine = null; }
+  if (measureLine) { scene.remove(measureLine); disposeObj3D(measureLine); measureLine = null; }
   measurePoints = [];
-  document.getElementById('val-dist').innerText = '0.0';
-  document.getElementById('val-dx').innerText = '0.0';
-  document.getElementById('val-dy').innerText = '0.0';
-  document.getElementById('val-dz').innerText = '0.0';
-  const p1Disp = document.getElementById('p1-coords-display');
-  const p2Disp = document.getElementById('p2-coords-display');
-  if (p1Disp) p1Disp.innerText = 'P1: [---, ---, ---]';
-  if (p2Disp) p2Disp.innerText = 'P2: [---, ---, ---]';
+  setElText('val-dist', '0.0');
+  setElText('val-dx', '0.0');
+  setElText('val-dy', '0.0');
+  setElText('val-dz', '0.0');
+  setElText('p1-coords-display', 'P1: [---, ---, ---]');
+  setElText('p2-coords-display', 'P2: [---, ---, ---]');
+  updateMeasureAxisHighlight(null);
 }
 
 function registerCoordinatePoint(worldPt) {
   clearCoordinatePoint();
   coordMarker = createScreenSpacePin(worldPt, 0x059669);
-  document.getElementById('inp-coord-x').value = worldPt.x.toFixed(1);
-  document.getElementById('inp-coord-y').value = worldPt.y.toFixed(1);
-  document.getElementById('inp-coord-z').value = worldPt.z.toFixed(1);
+  setElVal('inp-coord-x', worldPt.x.toFixed(1));
+  setElVal('inp-coord-y', worldPt.y.toFixed(1));
+  setElVal('inp-coord-z', worldPt.z.toFixed(1));
 }
 
 function clearCoordinatePoint() {
-  if (coordMarker) { pointMarkersGroup.remove(coordMarker); coordMarker = null; }
+  if (coordMarker) { pointMarkersGroup.remove(coordMarker); disposeObj3D(coordMarker); coordMarker = null; }
 }
 
 function jumpToInputCoordinates() {
-  const x = parseFloat(document.getElementById('inp-coord-x').value);
-  const y = parseFloat(document.getElementById('inp-coord-y').value);
-  const z = parseFloat(document.getElementById('inp-coord-z').value);
+  const xEl = document.getElementById('inp-coord-x');
+  const yEl = document.getElementById('inp-coord-y');
+  const zEl = document.getElementById('inp-coord-z');
+  const x = parseFloat(xEl && xEl.value);
+  const y = parseFloat(yEl && yEl.value);
+  const z = parseFloat(zEl && zEl.value);
   if (isNaN(x) || isNaN(y) || isNaN(z)) {
     alert('Please enter valid X, Y, and Z numeric coordinates.');
     return;
@@ -1691,53 +2079,60 @@ function registerGirthPoint(worldPt, meshObj, faceNormal = null) {
       camera, modelBBox
     });
 
-    document.getElementById('val-girth-chord').innerText = res.chordDist.toFixed(1) + ' mm';
+    setElText('val-girth-chord', res.chordDist.toFixed(1) + ' mm');
     girthLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(res.pathPoints),
-      new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 3, depthTest: false })
+      new THREE.LineBasicMaterial({ color: 0xd97706, linewidth: 1.5, depthTest: false })
     );
+    girthLine.renderOrder = 999;
     scene.add(girthLine);
-    document.getElementById('val-girth-arc').innerText = res.finalArc.toFixed(1) + (res.isFallback ? ' mm (Approx)' : ' mm');
+    setElText('val-girth-arc', res.finalArc.toFixed(1) + (res.isFallback ? ' mm (Approx)' : ' mm'));
   }
 }
 
 function clearGirthMeasurement() {
-  girthMarkers.forEach(p => pointMarkersGroup.remove(p));
+  girthMarkers.forEach(p => { pointMarkersGroup.remove(p); disposeObj3D(p); });
   girthMarkers = [];
-  if (girthLine) { scene.remove(girthLine); girthLine = null; }
+  if (girthLine) { scene.remove(girthLine); disposeObj3D(girthLine); girthLine = null; }
   girthPoints = [];
-  document.getElementById('val-girth-arc').innerText = '0.0 mm';
-  document.getElementById('val-girth-chord').innerText = '0.0 mm';
+  setElText('val-girth-arc', '0.0 mm');
+  setElText('val-girth-chord', '0.0 mm');
 }
 
 function registerAnglePoint(worldPt) {
   if (anglePoints.length >= 3) clearAngleMeasurement();
-  anglePoints.push(worldPt);
+  anglePoints.push(worldPt.clone());
   const pinColors = [0x38bdf8, 0x7c3aed, 0xf43f5e];
   angleMarkers.push(createScreenSpacePin(worldPt, pinColors[anglePoints.length - 1]));
 
   if (anglePoints.length === 3) {
     const [p1, pV, p3] = anglePoints;
-    const lineMat = new THREE.LineBasicMaterial({ color: 0x7c3aed, linewidth: 2, depthTest: false });
-    const l1 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([pV, p1]), lineMat);
-    const l2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([pV, p3]), lineMat);
+    const l1 = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([pV, p1]),
+      new THREE.LineBasicMaterial({ color: 0x7c3aed, linewidth: 1, depthTest: false })
+    );
+    const l2 = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([pV, p3]),
+      new THREE.LineBasicMaterial({ color: 0x7c3aed, linewidth: 1, depthTest: false })
+    );
+    l1.renderOrder = 999; l2.renderOrder = 999;
     scene.add(l1); scene.add(l2);
     angleLines.push(l1, l2);
 
     const vA = new THREE.Vector3().subVectors(p1, pV).normalize();
     const vB = new THREE.Vector3().subVectors(p3, pV).normalize();
     const deg = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(vA.dot(vB), -1, 1)));
-    document.getElementById('val-angle-deg').innerText = deg.toFixed(2) + '°';
+    setElText('val-angle-deg', deg.toFixed(2) + '°');
   }
 }
 
 function clearAngleMeasurement() {
-  angleMarkers.forEach(p => pointMarkersGroup.remove(p));
+  angleMarkers.forEach(p => { pointMarkersGroup.remove(p); disposeObj3D(p); });
   angleMarkers = [];
-  angleLines.forEach(l => scene.remove(l));
+  angleLines.forEach(l => { scene.remove(l); disposeObj3D(l); });
   angleLines = [];
   anglePoints = [];
-  document.getElementById('val-angle-deg').innerText = '0.00°';
+  setElText('val-angle-deg', '0.00°');
 }
 
 const STEEL_DENSITY = 7.85e-6;
@@ -1787,21 +2182,20 @@ function handleInspectClick(hit) {
 
   const lbtEl = document.getElementById('part-lbt-val');
   if (lbtEl) {
-    lbtEl.innerText = `${fmtDimVal(L)} × ${fmtDimVal(B)} × ${fmtDimVal(T)} mm`;
+    lbtEl.textContent = `${fmtDimVal(L)} × ${fmtDimVal(B)} × ${fmtDimVal(T)} mm`;
   } else {
-    const bx = document.getElementById('part-bx'), by = document.getElementById('part-by'), bz = document.getElementById('part-bz');
-    if (bx) bx.innerText = fmtDimVal(L);
-    if (by) by.innerText = fmtDimVal(B);
-    if (bz) bz.innerText = fmtDimVal(T);
+    setElText('part-bx', fmtDimVal(L));
+    setElText('part-by', fmtDimVal(B));
+    setElText('part-bz', fmtDimVal(T));
   }
 
   const weightKg = (L * B * Math.max(T, 0.5) * 0.7) * STEEL_DENSITY;
   const fallbackWeight = (weightKg < 1) ? (weightKg * 1000).toFixed(0) + ' g' : (weightKg < 1000) ? weightKg.toFixed(2) + ' KG' : (weightKg / 1000).toFixed(3) + ' T';
 
-  document.getElementById('meta-part-name').innerText = selectedObject.userData.name || 'Ship Part';
-  document.getElementById('meta-part-layer').innerText = selectedObject.userData.layerName || 'Default';
-  document.getElementById('meta-part-weight').innerText = selectedObject.userData.cogWeight || fallbackWeight;
-  document.getElementById('meta-part-perim').innerText = selectedObject.userData.cogDesc || (2 * (L + B)).toFixed(1) + ' mm';
+  setElText('meta-part-name', selectedObject.userData.name || 'Ship Part');
+  setElText('meta-part-layer', selectedObject.userData.layerName || 'Default');
+  setElText('meta-part-weight', selectedObject.userData.cogWeight || fallbackWeight);
+  setElText('meta-part-perim', selectedObject.userData.cogDesc || (2 * (L + B)).toFixed(1) + ' mm');
 }
 
 function clearInspectSelection() {
@@ -1813,18 +2207,17 @@ function clearInspectSelection() {
     if (m.material && m.material.emissive) m.material.emissive.setHex(selectedPartsSet.has(m) ? 0x1d4ed8 : 0x000000);
   });
 
-  document.getElementById('meta-part-name').innerText = '---';
-  document.getElementById('meta-part-layer').innerText = '---';
-  document.getElementById('meta-part-weight').innerText = '---';
-  document.getElementById('meta-part-perim').innerText = '---';
-  const lbtEl = document.getElementById('part-lbt-val');
-  if (lbtEl) lbtEl.innerText = '---';
+  setElText('meta-part-name', '---');
+  setElText('meta-part-layer', '---');
+  setElText('meta-part-weight', '---');
+  setElText('meta-part-perim', '---');
+  setElText('part-lbt-val', '---');
 }
 
 function applyMultiSelectionVisibility(latestMesh = null) {
   if (selectedPartsSet.size === 0) {
     meshList.forEach(m => {
-      m.visible = true;
+      m.visible = !(m.userData && m.userData._userHidden);
       if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
     });
     clearInspectSelection();
@@ -1835,10 +2228,12 @@ function applyMultiSelectionVisibility(latestMesh = null) {
   meshList.forEach(m => {
     const isPicked = selectedPartsSet.has(m);
     m.visible = isPicked;
+    m.userData._userHidden = !isPicked;
     if (m.material && m.material.emissive) m.material.emissive.setHex(isPicked ? 0x1d4ed8 : 0x000000);
     if (isPicked) combinedBox.expandByObject(m);
   });
 
+  saveCurrentModelViewState(true);
   if (latestMesh && selectedPartsSet.has(latestMesh)) handleInspectClick({ object: latestMesh });
 
   if (!combinedBox.isEmpty()) {
@@ -1856,7 +2251,12 @@ function applyMultiSelectionVisibility(latestMesh = null) {
 
 function isolateAndZoomToPart(targetMesh) {
   if (!targetMesh) return;
-  meshList.forEach(m => { m.visible = (m === targetMesh); });
+  meshList.forEach(m => {
+    const keep = (m === targetMesh);
+    m.visible = keep;
+    m.userData._userHidden = !keep;
+  });
+  saveCurrentModelViewState(true);
   handleInspectClick({ object: targetMesh });
 
   const box = new THREE.Box3().setFromObject(targetMesh);
@@ -1884,7 +2284,7 @@ function setupInspectSearch() {
     const q = searchInp.value.trim().toLowerCase();
     if (!q && selectedPartsSet.size === 0) {
       resultsBox.style.display = 'none';
-      resultsBox.innerHTML = '';
+      resultsBox.textContent = '';
       return;
     }
 
@@ -1907,27 +2307,38 @@ function setupInspectSearch() {
       matches = matches.slice(0, 40);
     }
 
+    resultsBox.textContent = '';
     if (matches.length === 0) {
-      resultsBox.innerHTML = '<div class="search-res-item"><div class="search-res-sub">No matching part or description found</div></div>';
+      const emptyWrap = document.createElement('div');
+      emptyWrap.className = 'search-res-item';
+      const emptySub = document.createElement('div');
+      emptySub.className = 'search-res-sub';
+      emptySub.textContent = 'No matching part or description found';
+      emptyWrap.appendChild(emptySub);
+      resultsBox.appendChild(emptyWrap);
       resultsBox.style.display = 'block';
       return;
     }
 
-    resultsBox.innerHTML = '';
-
     if (selectedPartsSet.size > 0) {
       const bar = document.createElement('div');
       bar.style.cssText = 'display:flex; align-items:center; justify-content:space-between; padding:6px 10px; background:rgba(2,132,199,0.16); border-bottom:1px solid rgba(148,163,184,0.25); font-size:11px; font-weight:700; position:sticky; top:0; z-index:2;';
-      bar.innerHTML = `
-        <span style="color:#0284c7;">✓ ${selectedPartsSet.size} Part(s) Selected</span>
-        <button type="button" id="btn-clear-ticks" style="padding:2px 8px; border-radius:4px; border:1px solid #ef4444; background:#ef4444; color:#fff; font-size:10px; font-weight:700; cursor:pointer;">Clear Ticks</button>
-      `;
-      bar.querySelector('#btn-clear-ticks').addEventListener('click', (e) => {
+      const lbl = document.createElement('span');
+      lbl.style.color = '#0284c7';
+      lbl.textContent = `✓ ${selectedPartsSet.size} Part(s) Selected`;
+      const clr = document.createElement('button');
+      clr.type = 'button';
+      clr.style.cssText = 'padding:2px 8px; border-radius:4px; border:1px solid #ef4444; background:#ef4444; color:#fff; font-size:10px; font-weight:700; cursor:pointer;';
+      clr.textContent = 'Clear Ticks';
+      clr.addEventListener('click', (e) => {
         e.stopPropagation();
         selectedPartsSet.clear();
+        meshList.forEach(m => { m.userData._userHidden = false; });
         applyMultiSelectionVisibility();
+        saveCurrentModelViewState(true);
         renderSearchList();
       });
+      bar.append(lbl, clr);
       resultsBox.appendChild(bar);
     }
 
@@ -1949,7 +2360,13 @@ function setupInspectSearch() {
           applyMultiSelectionVisibility(m);
         } else {
           selectedPartsSet.delete(m);
-          applyMultiSelectionVisibility(selectedPartsSet.size > 0 ? Array.from(selectedPartsSet).pop() : null);
+          if (selectedPartsSet.size === 0) {
+            meshList.forEach(item => { item.userData._userHidden = false; });
+            applyMultiSelectionVisibility(null);
+            saveCurrentModelViewState(true);
+          } else {
+            applyMultiSelectionVisibility(Array.from(selectedPartsSet).pop());
+          }
         }
         renderSearchList();
       });
@@ -1960,7 +2377,14 @@ function setupInspectSearch() {
       const titleText = m.userData.cogDesc ? `${m.userData.name} — ${m.userData.cogDesc}` : (m.userData.name || 'Part');
       const subText = `Panel: ${m.userData.layerName || 'Default'}${m.userData.cogWeight ? ' • Weight: ' + m.userData.cogWeight : ''}`;
 
-      infoWrap.innerHTML = `<div class="search-res-main">${titleText}</div><div class="search-res-sub">${subText}</div>`;
+      const mainEl = document.createElement('div');
+      mainEl.className = 'search-res-main';
+      mainEl.textContent = titleText;
+      const subEl = document.createElement('div');
+      subEl.className = 'search-res-sub';
+      subEl.textContent = subText;
+      infoWrap.append(mainEl, subEl);
+
       infoWrap.addEventListener('click', () => {
         if (selectedPartsSet.size > 0) {
           chk.checked = !chk.checked;
@@ -1972,8 +2396,7 @@ function setupInspectSearch() {
         }
       });
 
-      div.appendChild(chk);
-      div.appendChild(infoWrap);
+      div.append(chk, infoWrap);
       resultsBox.appendChild(div);
     });
 
@@ -1989,9 +2412,11 @@ function setupInspectSearch() {
       selectedPartsSet.clear();
       resultsBox.style.display = 'none';
       meshList.forEach(m => {
+        m.userData._userHidden = false;
         m.visible = true;
         if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
       });
+      saveCurrentModelViewState(true);
       clearInspectSelection();
       updateControlsLockState();
     });
@@ -2014,7 +2439,7 @@ function highlightAxisDimension(axis) {
 
   const makeLine = (a, b, color) => new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([a, b]),
-    new THREE.LineBasicMaterial({ color, linewidth: 2, depthTest: false })
+    new THREE.LineBasicMaterial({ color, linewidth: 1, depthTest: false })
   );
   if (axis === 'x') dimensionLinesGroup.add(makeLine(p0, pX, 0x0284c7));
   else if (axis === 'y') dimensionLinesGroup.add(makeLine(p0, pY, 0x059669));
@@ -2023,7 +2448,34 @@ function highlightAxisDimension(axis) {
 
 function clearDimensionHelper() {
   while (dimensionLinesGroup.children.length > 0) {
-    dimensionLinesGroup.remove(dimensionLinesGroup.children[0]);
+    const child = dimensionLinesGroup.children[0];
+    dimensionLinesGroup.remove(child);
+    disposeObj3D(child);
+  }
+}
+
+function syncSectionCutUI(axis) {
+  const cutX = document.getElementById('cut-axis-x');
+  const cutY = document.getElementById('cut-axis-y');
+  const cutZ = document.getElementById('cut-axis-z');
+  const slider = document.getElementById('cut-slider');
+  const inputVal = document.getElementById('cut-manual-input');
+
+  if (cutX) cutX.classList.toggle('active-axis', axis === 'x');
+  if (cutY) cutY.classList.toggle('active-axis', axis === 'y');
+  if (cutZ) cutZ.classList.toggle('active-axis', axis === 'z');
+
+  if (clipActiveState[axis] && clipCoords[axis] !== null && !modelBBox.isEmpty()) {
+    const val = clipCoords[axis];
+    if (inputVal) inputVal.value = val.toFixed(1);
+    if (slider) {
+      const minVal = modelBBox.min[axis], maxVal = modelBBox.max[axis];
+      const pct = ((val - minVal) / Math.max(maxVal - minVal, 0.0001)) * 100;
+      slider.value = Math.max(0, Math.min(100, pct));
+    }
+  } else {
+    if (inputVal) inputVal.value = '';
+    if (slider) slider.value = 100;
   }
 }
 
@@ -2039,31 +2491,28 @@ function setupSectionCutControls() {
 
   function setAxis(axis) {
     currentCutAxis = axis;
-    if (cutX) cutX.classList.toggle('active-axis', axis === 'x');
-    if (cutY) cutY.classList.toggle('active-axis', axis === 'y');
-    if (cutZ) cutZ.classList.toggle('active-axis', axis === 'z');
-
-    if (clipActiveState[axis]) {
-      const c = clipPlanes[axis].constant;
-      inputVal.value = ((clipInverts[axis] < 0) ? c : -c).toFixed(1);
-    } else {
-      inputVal.value = '';
-    }
+    syncSectionCutUI(axis);
   }
 
   if (cutX) cutX.addEventListener('click', () => setAxis('x'));
   if (cutY) cutY.addEventListener('click', () => setAxis('y'));
   if (cutZ) cutZ.addEventListener('click', () => setAxis('z'));
-  if (flipBtn) flipBtn.addEventListener('click', () => { clipInverts[currentCutAxis] *= -1; updateClipPlane(); });
-  if (slider) slider.addEventListener('input', updateClipPlane);
-  if (btnGo) btnGo.addEventListener('click', () => { const val = parseFloat(inputVal.value); if (!isNaN(val)) setCutToExactCoordinate(val); });
-  if (resetCutBtn) resetCutBtn.addEventListener('click', resetAllClippingPlanes);
+  if (flipBtn) flipBtn.addEventListener('click', () => { clipInverts[currentCutAxis] *= -1; updateClipPlane(true); });
+  if (slider) {
+    slider.addEventListener('input', () => updateClipPlane(false));
+    slider.addEventListener('change', () => saveCurrentModelViewState(true));
+  }
+  if (btnGo) btnGo.addEventListener('click', () => {
+    const val = parseFloat(inputVal && inputVal.value);
+    if (!isNaN(val)) setCutToExactCoordinate(val);
+  });
+  if (resetCutBtn) resetCutBtn.addEventListener('click', () => resetAllClippingPlanes(true));
 }
 
-function updateClipPlane() {
+function updateClipPlane(saveImmediate = false) {
   const slider = document.getElementById('cut-slider');
   const inputVal = document.getElementById('cut-manual-input');
-  if (!slider || !inputVal) return;
+  if (!slider || !inputVal || modelBBox.isEmpty()) return;
 
   clipActiveState[currentCutAxis] = true;
   const sliderVal = parseFloat(slider.value);
@@ -2077,14 +2526,17 @@ function updateClipPlane() {
   else { normal.set(0, 0, inv); minVal = min.z; maxVal = max.z; }
 
   const targetCoord = minVal + (maxVal - minVal) * (sliderVal / 100);
+  clipCoords[currentCutAxis] = targetCoord;
   clipPlanes[currentCutAxis].normal.copy(normal);
   clipPlanes[currentCutAxis].constant = (inv < 0) ? targetCoord : -targetCoord;
   inputVal.value = targetCoord.toFixed(1);
 
   applyCompoundClippingPlanes();
+  saveCurrentModelViewState(saveImmediate);
 }
 
 function setCutToExactCoordinate(exactCoord) {
+  if (modelBBox.isEmpty()) return;
   clipActiveState[currentCutAxis] = true;
   const min = modelBBox.min, max = modelBBox.max;
   let minVal = 0, maxVal = 0;
@@ -2094,8 +2546,9 @@ function setCutToExactCoordinate(exactCoord) {
   else { minVal = min.z; maxVal = max.z; }
 
   const clamped = Math.max(minVal, Math.min(maxVal, exactCoord));
-  document.getElementById('cut-slider').value = ((clamped - minVal) / Math.max(maxVal - minVal, 0.0001)) * 100;
-  updateClipPlane();
+  const slider = document.getElementById('cut-slider');
+  if (slider) slider.value = ((clamped - minVal) / Math.max(maxVal - minVal, 0.0001)) * 100;
+  updateClipPlane(true);
 }
 
 function applyCompoundClippingPlanes() {
@@ -2118,22 +2571,25 @@ function applyCompoundClippingPlanes() {
   }
 }
 
-function resetAllClippingPlanes() {
+function resetAllClippingPlanes(persist = true) {
   clipActiveState.x = false; clipActiveState.y = false; clipActiveState.z = false;
   clipInverts.x = -1; clipInverts.y = -1; clipInverts.z = -1;
+  clipCoords.x = null; clipCoords.y = null; clipCoords.z = null;
 
-  document.getElementById('cut-slider').value = 100;
-  document.getElementById('cut-manual-input').value = '';
+  setElVal('cut-slider', 100);
+  setElVal('cut-manual-input', '');
 
   meshList.forEach(m => { if (m.material) { m.material.clippingPlanes = []; m.material.needsUpdate = true; } });
   if (sharedEdgeMaterial) { sharedEdgeMaterial.clippingPlanes = []; sharedEdgeMaterial.needsUpdate = true; }
+  if (persist) saveCurrentModelViewState(true);
 }
 
 async function showRecentModal() {
   const container = document.getElementById('recent-list-container');
-  if (!container) return;
+  const modal = document.getElementById('recent-modal');
+  if (!container || !modal) return;
   container.innerHTML = '<div style="text-align:center; padding:20px; font-size:12px; color:#64748b;">Loading recent files...</div>';
-  document.getElementById('recent-modal').style.display = 'flex';
+  modal.style.display = 'flex';
 
   const items = await getAllRecentModels();
 
@@ -2142,23 +2598,33 @@ async function showRecentModal() {
     return;
   }
 
-  container.innerHTML = '';
+  container.textContent = '';
   items.forEach(item => {
     const dateStr = new Date(item.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
     const div = document.createElement('div');
     div.className = 'recent-item';
-    div.innerHTML = `
-      <div class="recent-item-info">
-        <div class="recent-item-title">${item.name}</div>
-        <div class="recent-item-meta">${item.size} • ${dateStr}</div>
-      </div>
-      <button class="recent-del-btn" title="Remove">&times;</button>
-    `;
 
-    div.querySelector('.recent-item-info').addEventListener('click', () => {
-      document.getElementById('recent-modal').style.display = 'none';
+    const info = document.createElement('div');
+    info.className = 'recent-item-info';
+
+    const title = document.createElement('div');
+    title.className = 'recent-item-title';
+    title.textContent = item.name;
+
+    const meta = document.createElement('div');
+    meta.className = 'recent-item-meta';
+    meta.textContent = `${item.size} • ${dateStr}`;
+    info.append(title, meta);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'recent-del-btn';
+    delBtn.title = 'Remove';
+    delBtn.textContent = '×';
+
+    info.addEventListener('click', () => {
+      modal.style.display = 'none';
       currentLoadedFileName = item.name.toLowerCase();
-      document.getElementById('active-file-display').innerText = currentLoadedFileName;
+      setElText('active-file-display', currentLoadedFileName);
       showLoader(`Loading ${item.name}...`);
 
       setTimeout(() => {
@@ -2180,12 +2646,13 @@ async function showRecentModal() {
       }, 30);
     });
 
-    div.querySelector('.recent-del-btn').addEventListener('click', async (e) => {
+    delBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       await deleteModelFromStorage(item.name);
       showRecentModal();
     });
 
+    div.append(info, delBtn);
     container.appendChild(div);
   });
 }
@@ -2195,12 +2662,13 @@ function isToolActive() {
 }
 
 function updateControlsLockState() {
-  if (controls) controls.enabled = !isFrozen;
+  if (controls) controls.enabled = !isFrozen && !isInspectingLoupe;
 }
 
 function switchMode(newMode) {
   currentMode = newMode;
   clearDimensionHelper();
+  clearMeasurePreview();
   hideLoupe();
 
   document.querySelectorAll('.mode-btn').forEach(b => { b.className = 'mode-btn'; });
@@ -2268,9 +2736,22 @@ function setupEvents() {
     });
   }
 
+  // Info Pill: Single tap expands info; 5 rapid taps opens about.html
   const pill = document.getElementById('info-pill');
   if (pill) {
-    pill.addEventListener('click', function(e) { e.stopPropagation(); this.classList.toggle('expanded'); });
+    let infoTaps = 0, infoTapTimer = null;
+    pill.addEventListener('click', function(e) {
+      e.stopPropagation();
+      infoTaps++;
+      clearTimeout(infoTapTimer);
+      if (infoTaps >= 5) {
+        infoTaps = 0;
+        window.location.href = './about.html';
+        return;
+      }
+      infoTapTimer = setTimeout(() => { infoTaps = 0; }, 1800);
+      this.classList.toggle('expanded');
+    });
     window.addEventListener('click', (e) => { if (!pill.contains(e.target)) pill.classList.remove('expanded'); });
   }
 
@@ -2283,10 +2764,11 @@ function setupEvents() {
     const isPrimary = (e.button === 0 || e.pointerType === 'touch' || e.button === undefined);
 
     if (isToolActive() && isPrimary) {
+      captureLoupeCameraSnapshot();
       if (isFrozen) {
         cancelPickTimer();
-        controls.enabled = false;
         isInspectingLoupe = true;
+        lockCameraToLoupeSnapshot();
         requestLoupeUpdate();
       } else if (e.pointerType !== 'mouse') {
         controls.enabled = true;
@@ -2295,8 +2777,8 @@ function setupEvents() {
         pickTimer = setTimeout(() => {
           pickTimer = null;
           hideHoldRing();
-          controls.enabled = false;
           isInspectingLoupe = true;
+          lockCameraToLoupeSnapshot();
           requestLoupeUpdate();
         }, PICK_HOLD_MS);
       } else {
@@ -2304,12 +2786,13 @@ function setupEvents() {
         cancelPickTimer();
         pickTimer = setTimeout(() => {
           pickTimer = null;
-          controls.enabled = false;
           isInspectingLoupe = true;
+          lockCameraToLoupeSnapshot();
           requestLoupeUpdate();
         }, PICK_HOLD_MS);
       }
     } else {
+      hasLoupeCamSnapshot = false;
       cancelPickTimer();
       updateControlsLockState();
     }
@@ -2320,6 +2803,7 @@ function setupEvents() {
 
     if (!isInspectingLoupe && moveDist > PICK_MOVE_TOL) {
       pointerMovedBeyondTol = true;
+      hasLoupeCamSnapshot = false;
       cancelPickTimer();
     }
 
@@ -2327,19 +2811,30 @@ function setupEvents() {
       lastLoupePointer.x = e.clientX;
       lastLoupePointer.y = e.clientY;
       requestLoupeUpdate();
+      return;
     }
 
     if (isToolActive() && !pointerMovedBeyondTol) {
+      const now = performance.now();
+      if (now - lastHoverSnapTs < HOVER_SNAP_THROTTLE_MS) return;
+      lastHoverSnapTs = now;
+
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
       if (snap) {
         activeSnappedPoint = snap;
-        snapCursorEl.style.left = `${e.clientX}px`;
-        snapCursorEl.style.top = `${e.clientY}px`;
-        snapCursorEl.style.display = 'block';
-        snapCursorEl.style.borderColor = (snap.snapType === 'corner') ? '#10b981' : (snap.snapType === 'edge' ? '#0284c7' : '#f59e0b');
+        const align = (currentMode === 'measure' && measurePoints.length === 1) ? updateMeasurePreview(snap) : null;
+        if (snapCursorEl) {
+          snapCursorEl.style.left = `${e.clientX}px`;
+          snapCursorEl.style.top = `${e.clientY}px`;
+          snapCursorEl.style.display = 'block';
+          snapCursorEl.style.borderColor = (align && align.axis)
+            ? align.css
+            : ((snap.snapType === 'corner') ? '#10b981' : (snap.snapType === 'edge' ? '#0284c7' : '#f59e0b'));
+        }
       } else {
         activeSnappedPoint = null;
-        snapCursorEl.style.display = 'none';
+        clearMeasurePreview();
+        if (snapCursorEl) snapCursorEl.style.display = 'none';
       }
     } else if (snapCursorEl) {
       snapCursorEl.style.display = 'none';
@@ -2354,23 +2849,27 @@ function setupEvents() {
 
     if (isToolActive()) {
       if (wasLoupeActive || isStationaryTap) {
-        let resolvedPoint = null, resolvedMesh = null, resolvedNormal = null;
+        if (wasLoupeActive || hasLoupeCamSnapshot) lockCameraToLoupeSnapshot();
+
+        let resolvedPoint = null, resolvedMesh = null, resolvedNormal = null, resolvedIsPerp = false;
 
         if (wasLoupeActive && activeSnappedPoint) {
           resolvedPoint = activeSnappedPoint.point;
           resolvedMesh = activeSnappedPoint.object;
           resolvedNormal = activeSnappedPoint.faceNormal || null;
+          resolvedIsPerp = Boolean(activeSnappedPoint.isPerp);
         } else {
           const snap = findMagneticSnapPoint(e.clientX, e.clientY);
           if (snap) {
             resolvedPoint = snap.point;
             resolvedMesh = snap.object;
             resolvedNormal = snap.faceNormal || null;
+            resolvedIsPerp = Boolean(snap.isPerp);
           }
         }
 
         if (resolvedPoint) {
-          if (currentMode === 'measure') registerMeasurementPoint(resolvedPoint);
+          if (currentMode === 'measure') registerMeasurementPoint(resolvedPoint, resolvedIsPerp);
           else if (currentMode === 'coords') registerCoordinatePoint(resolvedPoint);
           else if (currentMode === 'girth') registerGirthPoint(resolvedPoint, resolvedMesh, resolvedNormal);
           else if (currentMode === 'angle') registerAnglePoint(resolvedPoint);
@@ -2391,12 +2890,17 @@ function setupEvents() {
 
     pointerMovedBeyondTol = false;
     hideLoupe();
+    if (wasLoupeActive && hasLoupeCamSnapshot) lockCameraToLoupeSnapshot();
+    hasLoupeCamSnapshot = false;
     updateControlsLockState();
   });
 
   dom.addEventListener('pointercancel', () => {
+    const wasLoupeActive = isInspectingLoupe;
     pointerMovedBeyondTol = false;
     hideLoupe();
+    if (wasLoupeActive && hasLoupeCamSnapshot) lockCameraToLoupeSnapshot();
+    hasLoupeCamSnapshot = false;
     updateControlsLockState();
   });
 
@@ -2435,7 +2939,8 @@ function setupEvents() {
 
   const btnCloseRecent = document.getElementById('btn-close-recent');
   if (btnCloseRecent) btnCloseRecent.addEventListener('click', () => {
-    document.getElementById('recent-modal').style.display = 'none';
+    const rm = document.getElementById('recent-modal');
+    if (rm) rm.style.display = 'none';
   });
 
   const btnJump = document.getElementById('btn-jump-coord');
@@ -2443,7 +2948,12 @@ function setupEvents() {
 
   const btnHidePart = document.getElementById('btn-hide-part');
   if (btnHidePart) btnHidePart.addEventListener('click', () => {
-    if (selectedObject) { selectedObject.visible = false; clearDimensionHelper(); }
+    if (selectedObject) {
+      selectedObject.userData._userHidden = true;
+      selectedObject.visible = false;
+      clearDimensionHelper();
+      saveCurrentModelViewState(true);
+    }
   });
 
   const btnIsoPart = document.getElementById('btn-isolate-part');
@@ -2455,10 +2965,12 @@ function setupEvents() {
   if (btnUnhideAll) btnUnhideAll.addEventListener('click', () => {
     selectedPartsSet.clear();
     meshList.forEach(m => {
+      m.userData._userHidden = false;
       m.visible = true;
       if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
     });
     applyXrayStage(0);
+    saveCurrentModelViewState(true);
     updateControlsLockState();
   });
 
@@ -2502,7 +3014,7 @@ function handleFileSelect(evt) {
   }
 
   currentLoadedFileName = fileName;
-  document.getElementById('active-file-display').innerText = fileName;
+  setElText('active-file-display', fileName);
   showLoader('Reading file...');
 
   const reader = new FileReader();
@@ -2554,11 +3066,13 @@ function handleFileSelect(evt) {
 }
 
 function showLoader(txt) {
-  document.getElementById('loader-msg').innerText = txt || 'Loading...';
-  document.getElementById('loader').style.display = 'flex';
+  setElText('loader-msg', txt || 'Loading...');
+  const el = document.getElementById('loader');
+  if (el) el.style.display = 'flex';
 }
 function hideLoader() {
-  document.getElementById('loader').style.display = 'none';
+  const el = document.getElementById('loader');
+  if (el) el.style.display = 'none';
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
@@ -2581,6 +3095,26 @@ window.addEventListener('DOMContentLoaded', async () => {
   try {
     await initDB();
     const recents = await getAllRecentModels();
+
+    const params = new URLSearchParams(window.location.search);
+    const autoOpenName = sessionStorage.getItem('vts_auto_open') || params.get('open');
+    if (autoOpenName) {
+      sessionStorage.removeItem('vts_auto_open');
+      if (params.has('open')) window.history.replaceState({}, '', window.location.pathname);
+      const match = recents && recents.find(r => r.name === autoOpenName);
+      if (match && match.buffer) {
+        currentLoadedFileName = match.name.toLowerCase();
+        setElText('active-file-display', currentLoadedFileName);
+        showLoader(`Loading ${match.name}...`);
+        setTimeout(() => {
+          try { loadBinaryVTSBuffer(match.buffer); }
+          catch (err) { alert('Failed to open model:\n' + err.message); }
+          finally { hideLoader(); }
+        }, 30);
+        return;
+      }
+    }
+
     if (recents && recents.length > 0) showRecentModal();
   } catch (e) {}
 });
