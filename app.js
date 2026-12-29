@@ -24,7 +24,9 @@ const clipActiveState = { x: false, y: false, z: false };
 const clipInverts = { x: -1, y: -1, z: -1 };
 const clipCoords = { x: null, y: null, z: null };
 let currentCutAxis = 'z';
-let saveStateDebounceTimer = null;
+let vtsPersistTimer = null;
+let vtsPersistBusy = false;
+let vtsPersistQueued = false;
 const modelBBox = new THREE.Box3();
 
 const pointMarkersGroup = new THREE.Group();
@@ -117,7 +119,7 @@ function resolveAciColor(colorVal, defaultHex = 0x38bdf8) {
   return defaultHex;
 }
 
-// ── IndexedDB & Per-Model Persistent View State (Hidden Parts + Section Cut) ──
+// ── IndexedDB (Case-Insensitive Deduplicated Storage) & Embedded .VTS ViewState ──
 const DB_NAME = 'VTSoft_3DM_Storage';
 const DB_VERSION = 3;
 const STORE_NAME = 'models';
@@ -131,39 +133,46 @@ function getModelStateKey(name) {
   return 'vt_model_state_' + getNormalizedVtsName(name);
 }
 
-function saveCurrentModelViewState(immediate = true) {
-  if (!currentLoadedFileName || meshList.length === 0) return;
-  const doSave = () => {
-    try {
-      const hiddenIndices = [];
-      for (let i = 0; i < meshList.length; i++) {
-        if (meshList[i].userData && meshList[i].userData._userHidden) hiddenIndices.push(i);
-      }
-      const hasCut = clipActiveState.x || clipActiveState.y || clipActiveState.z;
-      const key = getModelStateKey(currentLoadedFileName);
-      if (hiddenIndices.length === 0 && !hasCut) {
-        localStorage.removeItem(key);
-        return;
-      }
-      localStorage.setItem(key, JSON.stringify({
-        meshCount: meshList.length,
-        hiddenIndices,
-        sectionCut: {
-          currentCutAxis,
-          active: { x: clipActiveState.x, y: clipActiveState.y, z: clipActiveState.z },
-          inverts: { x: clipInverts.x, y: clipInverts.y, z: clipInverts.z },
-          coords: { x: clipCoords.x, y: clipCoords.y, z: clipCoords.z }
-        }
-      }));
-    } catch (e) {}
-  };
-
-  if (saveStateDebounceTimer) { clearTimeout(saveStateDebounceTimer); saveStateDebounceTimer = null; }
-  if (immediate) doSave();
-  else saveStateDebounceTimer = setTimeout(doSave, 180);
+function collectCurrentViewState() {
+  const hasCut = clipActiveState.x || clipActiveState.y || clipActiveState.z;
+  const st = {};
+  if (isAutoColorEnabled) st.autoColor = true;
+  if (hasCut) {
+    st.sectionCut = {
+      currentCutAxis,
+      active: { x: clipActiveState.x, y: clipActiveState.y, z: clipActiveState.z },
+      inverts: { x: clipInverts.x, y: clipInverts.y, z: clipInverts.z },
+      coords: { x: clipCoords.x, y: clipCoords.y, z: clipCoords.z }
+    };
+  }
+  return Object.keys(st).length > 0 ? st : null;
 }
 
-function restoreCurrentModelViewState() {
+function applySectionCutStateObj(sc) {
+  if (!sc || !sc.active || modelBBox.isEmpty()) return;
+  ['x', 'y', 'z'].forEach((axis) => {
+    clipInverts[axis] = (sc.inverts && sc.inverts[axis] === 1) ? 1 : -1;
+    if (sc.active[axis] && typeof sc.coords?.[axis] === 'number' && isFinite(sc.coords[axis])) {
+      clipActiveState[axis] = true;
+      clipCoords[axis] = sc.coords[axis];
+      const inv = clipInverts[axis];
+      if (axis === 'x') clipPlanes.x.normal.set(inv, 0, 0);
+      else if (axis === 'y') clipPlanes.y.normal.set(0, inv, 0);
+      else clipPlanes.z.normal.set(0, 0, inv);
+      clipPlanes[axis].constant = (inv < 0) ? sc.coords[axis] : -sc.coords[axis];
+    }
+  });
+
+  if (clipActiveState.x || clipActiveState.y || clipActiveState.z) {
+    applyCompoundClippingPlanes();
+  }
+  if (sc.currentCutAxis && ['x', 'y', 'z'].includes(sc.currentCutAxis)) {
+    currentCutAxis = sc.currentCutAxis;
+  }
+  syncSectionCutUI(currentCutAxis);
+}
+
+function restoreLegacyLocalViewState() {
   if (!currentLoadedFileName || meshList.length === 0) return;
   try {
     const raw = localStorage.getItem(getModelStateKey(currentLoadedFileName));
@@ -179,32 +188,38 @@ function restoreCurrentModelViewState() {
         }
       });
     }
-
-    const sc = st.sectionCut;
-    if (sc && sc.active && !modelBBox.isEmpty()) {
-      ['x', 'y', 'z'].forEach((axis) => {
-        clipInverts[axis] = (sc.inverts && sc.inverts[axis] === 1) ? 1 : -1;
-        if (sc.active[axis] && typeof sc.coords?.[axis] === 'number' && isFinite(sc.coords[axis])) {
-          clipActiveState[axis] = true;
-          clipCoords[axis] = sc.coords[axis];
-          const inv = clipInverts[axis];
-          if (axis === 'x') clipPlanes.x.normal.set(inv, 0, 0);
-          else if (axis === 'y') clipPlanes.y.normal.set(0, inv, 0);
-          else clipPlanes.z.normal.set(0, 0, inv);
-          clipPlanes[axis].constant = (inv < 0) ? sc.coords[axis] : -sc.coords[axis];
-        }
-      });
-
-      if (clipActiveState.x || clipActiveState.y || clipActiveState.z) {
-        applyCompoundClippingPlanes();
-      }
-
-      if (sc.currentCutAxis && ['x', 'y', 'z'].includes(sc.currentCutAxis)) {
-        currentCutAxis = sc.currentCutAxis;
-      }
-      syncSectionCutUI(currentCutAxis);
+    if (st.sectionCut) applySectionCutStateObj(st.sectionCut);
+    if (st.autoColor && !isAutoColorEnabled) {
+      applyAutoColorState(true, false);
     }
   } catch (e) {}
+}
+
+function persistCurrentModelToVts(delayMs = 120) {
+  if (!currentLoadedFileName || meshList.length === 0) return;
+  if (vtsPersistTimer) { clearTimeout(vtsPersistTimer); vtsPersistTimer = null; }
+
+  const runPersist = async () => {
+    if (vtsPersistBusy) { vtsPersistQueued = true; return; }
+    vtsPersistBusy = true;
+    try {
+      const buf = encodeModelToBinaryVTS();
+      if (buf) {
+        await saveModelToStorage(currentLoadedFileName, buf);
+        try { localStorage.removeItem(getModelStateKey(currentLoadedFileName)); } catch (e) {}
+      }
+    } catch (e) {
+    } finally {
+      vtsPersistBusy = false;
+      if (vtsPersistQueued) {
+        vtsPersistQueued = false;
+        runPersist();
+      }
+    }
+  };
+
+  if (delayMs <= 0) runPersist();
+  else vtsPersistTimer = setTimeout(runPersist, delayMs);
 }
 
 function initDB() {
@@ -218,24 +233,83 @@ function initDB() {
           store.createIndex('timestamp', 'timestamp', { unique: false });
         }
       };
-      req.onsuccess = (e) => { db = e.target.result; dbAvailable = true; resolve(db); };
+      req.onsuccess = async (e) => {
+        db = e.target.result;
+        dbAvailable = true;
+        await deduplicateRecentModelsInDB();
+        resolve(db);
+      };
       req.onerror = (e) => { dbAvailable = false; reject(e.target.error || e); };
     } catch (err) { dbAvailable = false; reject(err); }
   });
 }
 
-async function saveModelToStorage(name, buffer) {
-  if (!dbAvailable || !buffer) return;
+function deduplicateRecentModelsInDB() {
+  if (!dbAvailable) return Promise.resolve();
   return new Promise((resolve) => {
     try {
       const tx = db.transaction([STORE_NAME], 'readwrite');
-      const vtsName = name.replace(/\.[^/.]+$/, '') + '.vts';
-      tx.objectStore(STORE_NAME).put({
-        name: vtsName,
-        buffer,
-        size: (buffer.byteLength / (1024 * 1024)).toFixed(2) + ' MB',
-        timestamp: Date.now()
-      });
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const all = req.result || [];
+        const groups = new Map();
+        let needsWork = false;
+
+        all.forEach((rec) => {
+          if (!rec || !rec.name) return;
+          const norm = getNormalizedVtsName(rec.name);
+          if (rec.name !== norm) needsWork = true;
+          const prev = groups.get(norm);
+          if (!prev) {
+            groups.set(norm, { best: rec, keys: [rec.name] });
+          } else {
+            needsWork = true;
+            prev.keys.push(rec.name);
+            if ((rec.timestamp || 0) >= (prev.best.timestamp || 0)) prev.best = rec;
+          }
+        });
+
+        if (!needsWork) return;
+        groups.forEach((grp, normName) => {
+          grp.keys.forEach((oldKey) => {
+            if (oldKey !== normName) store.delete(oldKey);
+          });
+          store.put({
+            name: normName,
+            buffer: grp.best.buffer,
+            size: grp.best.size || ((grp.best.buffer ? grp.best.buffer.byteLength : 0) / (1024 * 1024)).toFixed(2) + ' MB',
+            timestamp: grp.best.timestamp || Date.now()
+          });
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch (e) { resolve(); }
+  });
+}
+
+async function saveModelToStorage(name, buffer) {
+  if (!dbAvailable || !buffer) return;
+  const vtsName = getNormalizedVtsName(name);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction([STORE_NAME], 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const keysReq = store.getAllKeys();
+      keysReq.onsuccess = () => {
+        (keysReq.result || []).forEach((k) => {
+          if (getNormalizedVtsName(k) === vtsName && k !== vtsName) {
+            store.delete(k);
+          }
+        });
+        store.put({
+          name: vtsName,
+          buffer,
+          size: (buffer.byteLength / (1024 * 1024)).toFixed(2) + ' MB',
+          timestamp: Date.now()
+        });
+      };
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
     } catch (e) { resolve(false); }
@@ -255,12 +329,19 @@ async function getAllRecentModels() {
 }
 
 async function deleteModelFromStorage(name) {
-  try { localStorage.removeItem(getModelStateKey(name)); } catch (e) {}
+  const normName = getNormalizedVtsName(name);
+  try { localStorage.removeItem(getModelStateKey(normName)); } catch (e) {}
   if (!dbAvailable) return;
   return new Promise((resolve) => {
     try {
       const tx = db.transaction([STORE_NAME], 'readwrite');
-      tx.objectStore(STORE_NAME).delete(name);
+      const store = tx.objectStore(STORE_NAME);
+      const keysReq = store.getAllKeys();
+      keysReq.onsuccess = () => {
+        (keysReq.result || []).forEach((k) => {
+          if (k === name || getNormalizedVtsName(k) === normName) store.delete(k);
+        });
+      };
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
     } catch (e) { resolve(false); }
@@ -276,13 +357,25 @@ function getVtsCore() {
 }
 
 function encodeModelToBinaryVTS() {
-  return getVtsCore().encode(meshList);
+  return getVtsCore().encode(meshList, collectCurrentViewState());
 }
 
-function finalizeLoadedModel() {
+function finalizeLoadedModel(embeddedViewState = null, hasEmbeddedHidden = false) {
   calibrateModelView();
   applyCurrentProfileToMeshes();
-  restoreCurrentModelViewState();
+
+  if (embeddedViewState || hasEmbeddedHidden) {
+    if (embeddedViewState && embeddedViewState.autoColor) {
+      isAutoColorEnabled = true;
+      updateAutoColorButtonUI();
+    }
+    if (embeddedViewState && embeddedViewState.sectionCut) {
+      applySectionCutStateObj(embeddedViewState.sectionCut);
+    }
+  } else {
+    restoreLegacyLocalViewState();
+  }
+
   populateColorPalette();
 }
 
@@ -290,6 +383,7 @@ function loadBinaryVTSBuffer(buffer) {
   const parts = getVtsCore().decode(buffer);
   clearModelScene();
 
+  let hasEmbeddedHidden = false;
   parts.forEach((p) => {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(p.floatData, 3));
@@ -305,17 +399,27 @@ function loadBinaryVTSBuffer(buffer) {
       }));
     }
 
+    const hiddenFlag = Boolean(p.isHidden);
+    if (hiddenFlag) hasEmbeddedHidden = true;
+
+    obj3d.visible = !hiddenFlag;
     obj3d.userData = {
-      name: p.name, layerName: p.layer, cogWeight: p.cogWeight,
-      cogThickness: p.cogThickness || '', cogDesc: p.cogDesc,
-      originalColor: p.color, trueOriginalColor: p.color, _userHidden: false
+      name: p.name,
+      layerName: p.layer,
+      cogWeight: p.cogWeight,
+      cogThickness: p.cogThickness || '',
+      cogDesc: p.cogDesc,
+      originalColor: p.color,
+      trueOriginalColor: (typeof p.trueOriginalColor === 'number') ? p.trueOriginalColor : p.color,
+      _userHidden: hiddenFlag
     };
 
     modelRoot.add(obj3d);
     meshList.push(obj3d);
   });
 
-  finalizeLoadedModel();
+  const embeddedViewState = parts.viewState || null;
+  finalizeLoadedModel(embeddedViewState, hasEmbeddedHidden);
 }
 
 function computeMeshCentroid(mesh) {
@@ -419,7 +523,7 @@ function handleCogExcelUpload(evt) {
         matchedCount++;
       });
 
-      if (isAutoColorEnabled) applyAutoColorState(true);
+      if (isAutoColorEnabled) applyAutoColorState(true, false);
       if (xrayStage > 0) applyXrayStage(xrayStage);
 
       if (currentLoadedFileName) {
@@ -560,6 +664,7 @@ function onWindowResize() {
 }
 
 function clearModelScene() {
+  if (vtsPersistTimer) { clearTimeout(vtsPersistTimer); vtsPersistTimer = null; }
   edgeLinesList.forEach(line => { if (line.geometry) line.geometry.dispose(); });
   edgeLinesList = [];
 
@@ -592,8 +697,6 @@ function clearModelScene() {
   if (banner) banner.style.display = 'none';
 }
 
-// Coplanar-aware feature edge extractor: ignores flat internal DXF triangulation lines
-// even when adjacent 3DFACE triangles have opposite winding normals or minor float drift.
 function extractTrueFeatureEdges(geometry, thresholdDeg = 28) {
   const pos = geometry && geometry.attributes && geometry.attributes.position;
   if (!pos || pos.count < 3) return { edges: new Float32Array(0), corners: new Float32Array(0) };
@@ -685,7 +788,6 @@ function extractTrueFeatureEdges(geometry, thresholdDeg = 28) {
     }
   });
 
-  // Keep only true geometric corners (skip redundant mid-line vertices on straight plate edges)
   const cornerCoords = [];
   adjDirs.forEach((dirs, vid) => {
     const deg = dirs.length / 3;
@@ -748,10 +850,11 @@ function calibrateModelView() {
   hideLoader();
 }
 
-function applyAutoColorState(enable) {
+function applyAutoColorState(enable, persist = true) {
   isAutoColorEnabled = getVtsCore().applyAutoColor(meshList, enable);
   updateAutoColorButtonUI();
   populateColorPalette();
+  if (persist) persistCurrentModelToVts(80);
 }
 
 function updateAutoColorButtonUI() {
@@ -793,15 +896,9 @@ function load3ddBuffer(textData, fileName) {
         meshList.push(mesh);
       });
 
-      finalizeLoadedModel();
-      applyAutoColorState(!useOriginalColors);
-
-      setTimeout(async () => {
-        try {
-          const buf = encodeModelToBinaryVTS();
-          if (buf) await saveModelToStorage(fileName, buf);
-        } catch (e) {}
-      }, 250);
+      finalizeLoadedModel(null, false);
+      applyAutoColorState(!useOriginalColors, false);
+      persistCurrentModelToVts(200);
     } catch (err) {
       alert('CADMATIC .3DD Read Error:\n' + err.message);
     } finally {
@@ -949,7 +1046,6 @@ function loadDxfBuffer(textData, fileName) {
           loadedCount++;
         }
 
-        // Only attach DXF wireframe lines when the DXF has no 3D solid faces (prevents wireframe clutter)
         if (!hasAnySolidFaces && item.lineCoords.length > 0) {
           const geom = new THREE.BufferGeometry();
           geom.setAttribute('position', new THREE.Float32BufferAttribute(item.lineCoords, 3));
@@ -963,14 +1059,8 @@ function loadDxfBuffer(textData, fileName) {
 
       if (loadedCount === 0) throw new Error('DXF did not contain 3D Face or Frame geometry.');
 
-      finalizeLoadedModel();
-
-      setTimeout(async () => {
-        try {
-          const buf = encodeModelToBinaryVTS();
-          if (buf) await saveModelToStorage(fileName, buf);
-        } catch (e) {}
-      }, 250);
+      finalizeLoadedModel(null, false);
+      persistCurrentModelToVts(200);
     } catch (err) {
       alert('Shipbuilding DXF Read Error:\n' + err.message);
     } finally {
@@ -1032,14 +1122,8 @@ async function loadStepOrIgesBuffer(buffer, fileName) {
 
     if (meshList.length === 0) throw new Error('No renderable solid bodies found in this CAD file.');
 
-    finalizeLoadedModel();
-
-    setTimeout(async () => {
-      try {
-        const buf = encodeModelToBinaryVTS();
-        if (buf) await saveModelToStorage(fileName, buf);
-      } catch (e) {}
-    }, 200);
+    finalizeLoadedModel(null, false);
+    persistCurrentModelToVts(200);
   } catch (err) {
     alert('CAD Read Error:\n' + err.message);
   } finally {
@@ -1158,19 +1242,12 @@ function loadRhinoDoc(doc, originalFileName) {
       return;
     }
 
-    finalizeLoadedModel();
+    finalizeLoadedModel(null, false);
 
     const cogBanner = document.getElementById('cog-prompt-banner');
     if (cogBanner) cogBanner.style.display = 'block';
 
-    if (originalFileName) {
-      setTimeout(async () => {
-        try {
-          const buf = encodeModelToBinaryVTS();
-          if (buf) await saveModelToStorage(originalFileName, buf);
-        } catch (e) {}
-      }, 200);
-    }
+    if (originalFileName) persistCurrentModelToVts(200);
   } catch (err) {
     hideLoader();
     alert('Render error:\n' + err.message);
@@ -1365,7 +1442,6 @@ function findMagneticSnapPoint(screenX, screenY) {
   const visibleAll = meshList.filter(m => m.visible);
   if (visibleAll.length === 0) return null;
 
-  // Prefer solid meshes for snapping so stray DXF wireframe lines never steal dimension snaps
   const solidMeshes = visibleAll.filter(m => m.isMesh);
   const snapTargets = solidMeshes.length > 0 ? solidMeshes : visibleAll;
 
@@ -1452,7 +1528,6 @@ function findMagneticSnapPoint(screenX, screenY) {
         }
       }
 
-      // Square / Perpendicular foot assist when picking P2 in Linear Measure mode
       if (measureRefPt) {
         segDir.subVectors(vB, vA);
         const segLenSq = segDir.lengthSq();
@@ -1498,7 +1573,6 @@ function findMagneticSnapPoint(screenX, screenY) {
   return null;
 }
 
-// ── Anti-Twist Camera Lock for Loupe Activation ──
 function captureLoupeCameraSnapshot() {
   if (!camera || !controls) return;
   loupeSavedCamPos.copy(camera.position);
@@ -1782,7 +1856,7 @@ function setupColorPaletteEvents() {
       e.stopPropagation();
       const swatchPicker = document.getElementById('swatch-picker');
       if (swatchPicker) swatchPicker.style.display = 'none';
-      applyAutoColorState(!isAutoColorEnabled);
+      applyAutoColorState(!isAutoColorEnabled, true);
     });
 
     const dotsContainer = document.getElementById('model-color-dots');
@@ -1791,7 +1865,7 @@ function setupColorPaletteEvents() {
   }
 
   document.querySelectorAll('.swatch-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       if (selectedColorDotHex === null) return;
       const targetHex = parseInt(btn.getAttribute('data-color'), 16);
 
@@ -1807,12 +1881,7 @@ function setupColorPaletteEvents() {
       const sp = document.getElementById('swatch-picker');
       if (sp) sp.style.display = 'none';
 
-      if (currentLoadedFileName) {
-        try {
-          const buf = encodeModelToBinaryVTS();
-          if (buf) await saveModelToStorage(currentLoadedFileName, buf);
-        } catch (err) {}
-      }
+      persistCurrentModelToVts(60);
     });
   });
 }
@@ -2233,7 +2302,7 @@ function applyMultiSelectionVisibility(latestMesh = null) {
     if (isPicked) combinedBox.expandByObject(m);
   });
 
-  saveCurrentModelViewState(true);
+  persistCurrentModelToVts(120);
   if (latestMesh && selectedPartsSet.has(latestMesh)) handleInspectClick({ object: latestMesh });
 
   if (!combinedBox.isEmpty()) {
@@ -2256,7 +2325,7 @@ function isolateAndZoomToPart(targetMesh) {
     m.visible = keep;
     m.userData._userHidden = !keep;
   });
-  saveCurrentModelViewState(true);
+  persistCurrentModelToVts(100);
   handleInspectClick({ object: targetMesh });
 
   const box = new THREE.Box3().setFromObject(targetMesh);
@@ -2335,7 +2404,7 @@ function setupInspectSearch() {
         selectedPartsSet.clear();
         meshList.forEach(m => { m.userData._userHidden = false; });
         applyMultiSelectionVisibility();
-        saveCurrentModelViewState(true);
+        persistCurrentModelToVts(100);
         renderSearchList();
       });
       bar.append(lbl, clr);
@@ -2363,7 +2432,7 @@ function setupInspectSearch() {
           if (selectedPartsSet.size === 0) {
             meshList.forEach(item => { item.userData._userHidden = false; });
             applyMultiSelectionVisibility(null);
-            saveCurrentModelViewState(true);
+            persistCurrentModelToVts(100);
           } else {
             applyMultiSelectionVisibility(Array.from(selectedPartsSet).pop());
           }
@@ -2416,7 +2485,7 @@ function setupInspectSearch() {
         m.visible = true;
         if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
       });
-      saveCurrentModelViewState(true);
+      persistCurrentModelToVts(100);
       clearInspectSelection();
       updateControlsLockState();
     });
@@ -2500,7 +2569,7 @@ function setupSectionCutControls() {
   if (flipBtn) flipBtn.addEventListener('click', () => { clipInverts[currentCutAxis] *= -1; updateClipPlane(true); });
   if (slider) {
     slider.addEventListener('input', () => updateClipPlane(false));
-    slider.addEventListener('change', () => saveCurrentModelViewState(true));
+    slider.addEventListener('change', () => persistCurrentModelToVts(120));
   }
   if (btnGo) btnGo.addEventListener('click', () => {
     const val = parseFloat(inputVal && inputVal.value);
@@ -2532,7 +2601,8 @@ function updateClipPlane(saveImmediate = false) {
   inputVal.value = targetCoord.toFixed(1);
 
   applyCompoundClippingPlanes();
-  saveCurrentModelViewState(saveImmediate);
+  if (saveImmediate) persistCurrentModelToVts(100);
+  else persistCurrentModelToVts(600);
 }
 
 function setCutToExactCoordinate(exactCoord) {
@@ -2581,7 +2651,7 @@ function resetAllClippingPlanes(persist = true) {
 
   meshList.forEach(m => { if (m.material) { m.material.clippingPlanes = []; m.material.needsUpdate = true; } });
   if (sharedEdgeMaterial) { sharedEdgeMaterial.clippingPlanes = []; sharedEdgeMaterial.needsUpdate = true; }
-  if (persist) saveCurrentModelViewState(true);
+  if (persist) persistCurrentModelToVts(100);
 }
 
 async function showRecentModal() {
@@ -2623,7 +2693,7 @@ async function showRecentModal() {
 
     info.addEventListener('click', () => {
       modal.style.display = 'none';
-      currentLoadedFileName = item.name.toLowerCase();
+      currentLoadedFileName = getNormalizedVtsName(item.name);
       setElText('active-file-display', currentLoadedFileName);
       showLoader(`Loading ${item.name}...`);
 
@@ -2952,7 +3022,7 @@ function setupEvents() {
       selectedObject.userData._userHidden = true;
       selectedObject.visible = false;
       clearDimensionHelper();
-      saveCurrentModelViewState(true);
+      persistCurrentModelToVts(100);
     }
   });
 
@@ -2970,7 +3040,7 @@ function setupEvents() {
       if (m.material && m.material.emissive) m.material.emissive.setHex(0x000000);
     });
     applyXrayStage(0);
-    saveCurrentModelViewState(true);
+    persistCurrentModelToVts(100);
     updateControlsLockState();
   });
 
@@ -3013,8 +3083,8 @@ function handleFileSelect(evt) {
     return;
   }
 
-  currentLoadedFileName = fileName;
-  setElText('active-file-display', fileName);
+  currentLoadedFileName = getNormalizedVtsName(file.name);
+  setElText('active-file-display', currentLoadedFileName);
   showLoader('Reading file...');
 
   const reader = new FileReader();
@@ -3041,9 +3111,9 @@ function handleFileSelect(evt) {
             loadBinaryVTSBuffer(buffer);
             if (getVtsCore().isLegacyVTS1(new Uint8Array(buffer))) {
               const upgraded = encodeModelToBinaryVTS();
-              if (upgraded) await saveModelToStorage(file.name, upgraded);
+              if (upgraded) await saveModelToStorage(currentLoadedFileName, upgraded);
             } else {
-              await saveModelToStorage(file.name, buffer);
+              await saveModelToStorage(currentLoadedFileName, buffer);
             }
           } else if (fileName.endsWith('.step') || fileName.endsWith('.stp') || fileName.endsWith('.iges') || fileName.endsWith('.igs')) {
             await loadStepOrIgesBuffer(buffer, file.name);
@@ -3101,9 +3171,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (autoOpenName) {
       sessionStorage.removeItem('vts_auto_open');
       if (params.has('open')) window.history.replaceState({}, '', window.location.pathname);
-      const match = recents && recents.find(r => r.name === autoOpenName);
+      const normAuto = getNormalizedVtsName(autoOpenName);
+      const match = recents && recents.find(r => getNormalizedVtsName(r.name) === normAuto);
       if (match && match.buffer) {
-        currentLoadedFileName = match.name.toLowerCase();
+        currentLoadedFileName = getNormalizedVtsName(match.name);
         setElText('active-file-display', currentLoadedFileName);
         showLoader(`Loading ${match.name}...`);
         setTimeout(() => {
