@@ -2145,7 +2145,7 @@ function registerGirthPoint(worldPt, meshObj, faceNormal = null) {
       p1: girthPoints[0].pt, p2: girthPoints[1].pt,
       mesh1: girthPoints[0].mesh, mesh2: girthPoints[1].mesh,
       n1: girthPoints[0].faceNormal, n2: girthPoints[1].faceNormal,
-      camera, modelBBox
+      camera, modelBBox, meshList
     });
 
     setElText('val-girth-chord', res.chordDist.toFixed(1) + ' mm');
