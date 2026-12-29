@@ -1,12 +1,12 @@
 'use strict';
 
 // ═══════════════════════════════════════════════════════════
-// VTS CORE ENGINE v4.0.6 (vts-core.js)
+// VTS CORE ENGINE v4.0.7 (vts-core.js)
 // Security Cipher + Lossless Indexing + Embedded ViewState (Color/AutoColor/Hide/Cut)
-// + .3DD + AutoColor + COG + Girth + Hull Classifier
+// + .3DD + AutoColor + COG + Curved Girth Solver + Hull Classifier
 // ═══════════════════════════════════════════════════════════
 window.VTS_SECURITY_CORE = (() => {
-  const VERSION = '4.0.6';
+  const VERSION = '4.0.7';
   const K0 = 0x56544053;
   const K1 = 0x4f465439;
   const K2 = 0x9e3779b9;
@@ -811,14 +811,14 @@ window.VTS_SECURITY_CORE = (() => {
   }
 
   // ═══════════════════════════════════════════════════════════
-  // OPTIMIZED PLANE-SECTION GIRTH SOLVER (BINARY MIN-HEAP)
+  // CURVED SURFACE GIRTH SOLVER (SHARED MESH + MULTI-PLANE + RAY-SWEEP BACKUP)
   // ═══════════════════════════════════════════════════════════
-  function computeSectionGirth({ p1, p2, mesh1, mesh2, n1, n2, camera, modelBBox }) {
+  function computeSectionGirth({ p1, p2, mesh1, mesh2, n1, n2, camera, modelBBox, meshList }) {
     verifyCaller();
     const chordVec = new THREE.Vector3().subVectors(p2, p1);
     const chordDist = chordVec.length();
 
-    if (chordDist < 1e-6 || !mesh2 || !mesh2.isMesh || !mesh2.geometry) {
+    if (chordDist < 1e-6) {
       return { chordDist, finalArc: chordDist, pathPoints: [p1.clone(), p2.clone()], isFallback: false };
     }
 
@@ -826,396 +826,581 @@ window.VTS_SECURITY_CORE = (() => {
       ? modelBBox.getSize(new THREE.Vector3()).length()
       : Math.max(chordDist * 5, 1000);
 
-    const weldTol = Math.max(1e-5, Math.min(0.05, chordDist * 1e-4));
-    const planeCullEps = Math.max(1e-4, Math.min(0.02, chordDist * 2e-5));
-    const sliceEps = Math.max(1e-6, weldTol * 0.05);
-    const maxAttachDist = Math.max(chordDist * 0.05, modelDiag * 0.003, 0.02);
-    const maxBridgeDist = Math.max(chordDist * 0.08, modelDiag * 0.005, 0.035);
+    const isSmallUnit = modelDiag < 50;
+    const weldTol = isSmallUnit
+      ? Math.max(1e-4, Math.min(0.01, chordDist * 0.0012))
+      : Math.max(0.5, Math.min(3.0, chordDist * 0.0012));
+    const planeCullEps = weldTol * 0.6;
+    const sliceEps = weldTol * 0.15;
+    const maxAttachDist = Math.max(chordDist * 0.06, modelDiag * 0.005, weldTol * 4);
+    const maxBridgeDist = Math.max(chordDist * 0.09, modelDiag * 0.008, weldTol * 8);
 
     const chordDir = chordVec.clone().divideScalar(chordDist);
     const midPt = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
     const toCam = new THREE.Vector3().subVectors(camera.position, midPt).normalize();
     const viewDir = toCam.clone().negate();
 
-    const planeNormal = new THREE.Vector3().crossVectors(chordVec, viewDir);
-    if (planeNormal.lengthSq() < 1e-10) planeNormal.crossVectors(chordVec, camera.up);
-    if (planeNormal.lengthSq() < 1e-10) planeNormal.set(0, 0, 1);
-    planeNormal.normalize();
-    const planeConstant = -planeNormal.dot(p1);
+    const _ab = new THREE.Vector3(), _ac = new THREE.Vector3(), _ap = new THREE.Vector3();
+    const _bp = new THREE.Vector3(), _cp = new THREE.Vector3(), _closest = new THREE.Vector3();
+    function pointToTriDistSq(p, a, b, c) {
+      _ab.subVectors(b, a);
+      _ac.subVectors(c, a);
+      _ap.subVectors(p, a);
+      const d1 = _ab.dot(_ap), d2 = _ac.dot(_ap);
+      if (d1 <= 0 && d2 <= 0) return p.distanceToSquared(a);
 
-    let refNormalDotCam = null;
-    if (n1 && n2) {
-      const avgN = new THREE.Vector3().addVectors(n1, n2);
-      if (avgN.lengthSq() > 1e-6) refNormalDotCam = avgN.normalize().dot(toCam);
-    } else if (n1 || n2) {
-      refNormalDotCam = (n1 || n2).dot(toCam);
+      _bp.subVectors(p, b);
+      const d3 = _ab.dot(_bp), d4 = _ac.dot(_bp);
+      if (d3 >= 0 && d4 <= d3) return p.distanceToSquared(b);
+
+      const vc = d1 * d4 - d3 * d2;
+      if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        _closest.copy(a).addScaledVector(_ab, d1 / (d1 - d3));
+        return p.distanceToSquared(_closest);
+      }
+
+      _cp.subVectors(p, c);
+      const d5 = _ab.dot(_cp), d6 = _ac.dot(_cp);
+      if (d6 >= 0 && d5 <= d6) return p.distanceToSquared(c);
+
+      const vb = d5 * d2 - d1 * d6;
+      if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        _closest.copy(a).addScaledVector(_ac, d2 / (d2 - d6));
+        return p.distanceToSquared(_closest);
+      }
+
+      const va = d3 * d6 - d5 * d4;
+      if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        _closest.subVectors(c, b).multiplyScalar(w).add(b);
+        return p.distanceToSquared(_closest);
+      }
+
+      const denom = 1 / (va + vb + vc);
+      _closest.copy(a).addScaledVector(_ab, vb * denom).addScaledVector(_ac, vc * denom);
+      return p.distanceToSquared(_closest);
     }
 
-    const targetMeshes = (mesh1 && mesh1.isMesh && mesh1 !== mesh2) ? [mesh2, mesh1] : [mesh2];
-    const candidateTris = [];
-    let fallbackNormalDotCam = 0;
-    let minRefDistSq = Infinity;
+    const allVisibleMeshes = Array.isArray(meshList)
+      ? meshList.filter(m => m && m.visible && m.isMesh && m.geometry && m.geometry.attributes && m.geometry.attributes.position)
+      : [mesh2, mesh1].filter((m, idx, arr) => m && m.isMesh && m.geometry && arr.indexOf(m) === idx);
 
+    if (allVisibleMeshes.length === 0) {
+      return { chordDist, finalArc: chordDist, pathPoints: [p1.clone(), p2.clone()], isFallback: false };
+    }
+
+    const touchTol = Math.max(weldTol * 6, chordDist * 0.025, isSmallUnit ? 0.01 : 8.0);
+    const touchTolSq = touchTol * touchTol;
+    const regionBox = new THREE.Box3().expandByPoint(p1).expandByPoint(p2).expandByScalar(Math.max(chordDist * 0.65, touchTol * 4));
+    const meshBox = new THREE.Box3();
     const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
     const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), triNormal = new THREE.Vector3();
-    const triCenter = new THREE.Vector3();
 
-    targetMeshes.forEach((m) => {
-      if (!m || !m.isMesh || !m.geometry || !m.geometry.attributes || !m.geometry.attributes.position) return;
+    const sharedBothMeshes = [];
+    const regionMeshes = [];
+
+    for (let mIdx = 0; mIdx < allVisibleMeshes.length; mIdx++) {
+      const m = allVisibleMeshes[mIdx];
       m.updateMatrixWorld(true);
+      meshBox.setFromObject(m);
+      if (meshBox.isEmpty() || !meshBox.intersectsBox(regionBox)) continue;
+      regionMeshes.push(m);
+
+      if (meshBox.distanceToPoint(p1) > touchTol || meshBox.distanceToPoint(p2) > touchTol) continue;
+
       const pos = m.geometry.attributes.position;
       const idx = m.geometry.index;
       const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+      let d1MinSq = Infinity, d2MinSq = Infinity;
 
       for (let i = 0; i < triCount; i++) {
         const i0 = idx ? idx.getX(i * 3) : i * 3;
         const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
         const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
-
         vA.fromBufferAttribute(pos, i0).applyMatrix4(m.matrixWorld);
         vB.fromBufferAttribute(pos, i1).applyMatrix4(m.matrixWorld);
         vC.fromBufferAttribute(pos, i2).applyMatrix4(m.matrixWorld);
 
-        const dA0 = planeNormal.dot(vA) + planeConstant;
-        const dB0 = planeNormal.dot(vB) + planeConstant;
-        const dC0 = planeNormal.dot(vC) + planeConstant;
-        if ((dA0 > planeCullEps && dB0 > planeCullEps && dC0 > planeCullEps) ||
-            (dA0 < -planeCullEps && dB0 < -planeCullEps && dC0 < -planeCullEps)) {
-          continue;
-        }
-
-        e1.subVectors(vB, vA);
-        e2.subVectors(vC, vA);
-        triNormal.crossVectors(e1, e2);
-        const areaSq = triNormal.lengthSq();
-        if (areaSq < 1e-12) continue;
-        triNormal.divideScalar(Math.sqrt(areaSq));
-
-        const nDotCam = triNormal.dot(toCam);
-        if (refNormalDotCam === null) {
-          triCenter.addVectors(vA, vB).add(vC).multiplyScalar(1 / 3);
-          const minD = Math.min(triCenter.distanceToSquared(p1), triCenter.distanceToSquared(p2));
-          if (minD < minRefDistSq) {
-            minRefDistSq = minD;
-            fallbackNormalDotCam = nDotCam;
-          }
-        }
-
-        candidateTris.push({
-          a: vA.clone(),
-          b: vB.clone(),
-          c: vC.clone(),
-          dA: dA0,
-          dB: dB0,
-          dC: dC0,
-          nDotCam
-        });
+        const d1Sq = pointToTriDistSq(p1, vA, vB, vC);
+        if (d1Sq < d1MinSq) d1MinSq = d1Sq;
+        const d2Sq = pointToTriDistSq(p2, vA, vB, vC);
+        if (d2Sq < d2MinSq) d2MinSq = d2Sq;
+        if (d1MinSq <= touchTolSq * 0.04 && d2MinSq <= touchTolSq * 0.04) break;
       }
-    });
 
-    if (refNormalDotCam === null) refNormalDotCam = fallbackNormalDotCam;
-    const normalSign = refNormalDotCam >= 0 ? 1 : -1;
-
-    function sliceTriangles(sameSideOnly) {
-      const segments = [];
-      const minSegLenSq = (sliceEps * 0.5) * (sliceEps * 0.5);
-
-      for (let i = 0; i < candidateTris.length; i++) {
-        const tri = candidateTris[i];
-        if (sameSideOnly && (tri.nDotCam * normalSign) < -0.05) continue;
-
-        const dA = tri.dA, dB = tri.dB, dC = tri.dC;
-        if ((dA > sliceEps && dB > sliceEps && dC > sliceEps) ||
-            (dA < -sliceEps && dB < -sliceEps && dC < -sliceEps)) {
-          continue;
-        }
-
-        const pts = [];
-        const addUnique = (pt) => {
-          for (let k = 0; k < pts.length; k++) {
-            if (pts[k].distanceToSquared(pt) <= minSegLenSq) return;
-          }
-          pts.push(pt);
-        };
-
-        if (Math.abs(dA) <= sliceEps) addUnique(tri.a.clone());
-        if (Math.abs(dB) <= sliceEps) addUnique(tri.b.clone());
-        if (Math.abs(dC) <= sliceEps) addUnique(tri.c.clone());
-
-        if (dA * dB < 0) addUnique(new THREE.Vector3().lerpVectors(tri.a, tri.b, dA / (dA - dB)));
-        if (dB * dC < 0) addUnique(new THREE.Vector3().lerpVectors(tri.b, tri.c, dB / (dB - dC)));
-        if (dC * dA < 0) addUnique(new THREE.Vector3().lerpVectors(tri.c, tri.a, dC / (dC - dA)));
-
-        if (pts.length === 2) {
-          if (pts[0].distanceToSquared(pts[1]) > minSegLenSq) segments.push([pts[0], pts[1]]);
-        } else if (pts.length === 3) {
-          segments.push([pts[0], pts[1]], [pts[1], pts[2]], [pts[2], pts[0]]);
-        }
+      if (d1MinSq <= touchTolSq && d2MinSq <= touchTolSq) {
+        const clickedBonus = (m === mesh1 || m === mesh2) ? -0.5 : 0;
+        sharedBothMeshes.push({ mesh: m, score: d1MinSq + d2MinSq + clickedBonus });
       }
-      return segments;
     }
 
-    function solveShortestSectionPath(segments, allowGapBridging) {
-      if (!segments || segments.length === 0) return null;
+    sharedBothMeshes.sort((a, b) => a.score - b.score);
 
-      const nodes = [];
-      const cellMap = new Map();
-      const adj = [];
-      const weldTolSq = weldTol * weldTol;
+    const meshGroupCandidates = [];
+    if (sharedBothMeshes.length > 0) {
+      sharedBothMeshes.slice(0, 3).forEach(item => meshGroupCandidates.push([item.mesh]));
+    }
+    const clickedPair = [];
+    if (mesh2 && mesh2.isMesh) clickedPair.push(mesh2);
+    if (mesh1 && mesh1.isMesh && mesh1 !== mesh2) clickedPair.push(mesh1);
+    if (clickedPair.length > 0) meshGroupCandidates.push(clickedPair);
+    if (regionMeshes.length > 1) meshGroupCandidates.push(regionMeshes);
 
-      function getOrCreateNode(pt) {
-        const gx = Math.round(pt.x / weldTol);
-        const gy = Math.round(pt.y / weldTol);
-        const gz = Math.round(pt.z / weldTol);
+    function estimateSurfaceNormal(targetMeshes) {
+      const sumN = new THREE.Vector3();
+      const endRadSq = Math.pow(Math.max(chordDist * 0.35, touchTol * 4), 2);
+      const tCtr = new THREE.Vector3();
 
-        for (let dx = -1; dx <= 1; dx++) {
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dz = -1; dz <= 1; dz++) {
-              const key = `${gx + dx}_${gy + dy}_${gz + dz}`;
-              const bucket = cellMap.get(key);
-              if (bucket) {
-                for (let i = 0; i < bucket.length; i++) {
-                  const idx = bucket[i];
-                  if (nodes[idx].distanceToSquared(pt) <= weldTolSq) return idx;
+      for (let mIdx = 0; mIdx < targetMeshes.length; mIdx++) {
+        const m = targetMeshes[mIdx];
+        const pos = m.geometry.attributes.position;
+        const idx = m.geometry.index;
+        const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+        const step = Math.max(1, Math.floor(triCount / 500));
+
+        for (let i = 0; i < triCount; i += step) {
+          const i0 = idx ? idx.getX(i * 3) : i * 3;
+          const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
+          const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+          vA.fromBufferAttribute(pos, i0).applyMatrix4(m.matrixWorld);
+          vB.fromBufferAttribute(pos, i1).applyMatrix4(m.matrixWorld);
+          vC.fromBufferAttribute(pos, i2).applyMatrix4(m.matrixWorld);
+
+          tCtr.addVectors(vA, vB).add(vC).multiplyScalar(1 / 3);
+          if (tCtr.distanceToSquared(p1) > endRadSq && tCtr.distanceToSquared(p2) > endRadSq) continue;
+
+          e1.subVectors(vB, vA);
+          e2.subVectors(vC, vA);
+          triNormal.crossVectors(e1, e2);
+          if (triNormal.lengthSq() < 1e-12) continue;
+          if (triNormal.dot(toCam) < 0) triNormal.negate();
+          sumN.add(triNormal);
+        }
+      }
+      return sumN.lengthSq() > 1e-10 ? sumN.normalize() : null;
+    }
+
+    function buildCandidatePlanes(targetMeshes) {
+      const planes = [];
+      const addUniquePlane = (nVec) => {
+        if (!nVec || nVec.lengthSq() < 1e-10) return;
+        const pn = nVec.clone().normalize();
+        for (let i = 0; i < planes.length; i++) {
+          if (Math.abs(planes[i].dot(pn)) > 0.992) return;
+        }
+        planes.push(pn);
+      };
+
+      const axisTol = Math.max(chordDist * 0.015, isSmallUnit ? 0.005 : 2.5);
+      if (Math.abs(chordVec.x) <= axisTol) addUniquePlane(new THREE.Vector3(1, 0, 0));
+      if (Math.abs(chordVec.y) <= axisTol) addUniquePlane(new THREE.Vector3(0, 1, 0));
+      if (Math.abs(chordVec.z) <= axisTol) addUniquePlane(new THREE.Vector3(0, 0, 1));
+
+      const surfN = estimateSurfaceNormal(targetMeshes);
+      if (surfN) addUniquePlane(new THREE.Vector3().crossVectors(chordVec, surfN));
+
+      if (n1 || n2) {
+        const refN = new THREE.Vector3();
+        if (n1) { const t1 = n1.clone(); if (t1.dot(toCam) < 0) t1.negate(); refN.add(t1); }
+        if (n2) { const t2 = n2.clone(); if (t2.dot(toCam) < 0) t2.negate(); refN.add(t2); }
+        if (refN.lengthSq() > 1e-6) addUniquePlane(new THREE.Vector3().crossVectors(chordVec, refN));
+      }
+
+      const camPlane = new THREE.Vector3().crossVectors(chordVec, viewDir);
+      if (camPlane.lengthSq() < 1e-10) camPlane.crossVectors(chordVec, camera.up);
+      if (camPlane.lengthSq() < 1e-10) camPlane.set(0, 0, 1);
+      addUniquePlane(camPlane);
+
+      return planes;
+    }
+
+    function solveForMeshGroupAndPlane(targetMeshes, planeNormal) {
+      const planeConstant = -planeNormal.dot(p1);
+      let refNormalDotCam = null;
+      if (n1 && n2) {
+        const avgN = new THREE.Vector3().addVectors(n1, n2);
+        if (avgN.lengthSq() > 1e-6) refNormalDotCam = avgN.normalize().dot(toCam);
+      } else if (n1 || n2) {
+        refNormalDotCam = (n1 || n2).dot(toCam);
+      }
+
+      const candidateTris = [];
+      let fallbackNormalDotCam = 0;
+      let minRefDistSq = Infinity;
+      const triCenter = new THREE.Vector3();
+
+      targetMeshes.forEach((m) => {
+        if (!m || !m.isMesh || !m.geometry || !m.geometry.attributes || !m.geometry.attributes.position) return;
+        const pos = m.geometry.attributes.position;
+        const idx = m.geometry.index;
+        const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+
+        for (let i = 0; i < triCount; i++) {
+          const i0 = idx ? idx.getX(i * 3) : i * 3;
+          const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
+          const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+
+          vA.fromBufferAttribute(pos, i0).applyMatrix4(m.matrixWorld);
+          vB.fromBufferAttribute(pos, i1).applyMatrix4(m.matrixWorld);
+          vC.fromBufferAttribute(pos, i2).applyMatrix4(m.matrixWorld);
+
+          const dA0 = planeNormal.dot(vA) + planeConstant;
+          const dB0 = planeNormal.dot(vB) + planeConstant;
+          const dC0 = planeNormal.dot(vC) + planeConstant;
+          if ((dA0 > planeCullEps && dB0 > planeCullEps && dC0 > planeCullEps) ||
+              (dA0 < -planeCullEps && dB0 < -planeCullEps && dC0 < -planeCullEps)) {
+            continue;
+          }
+
+          e1.subVectors(vB, vA);
+          e2.subVectors(vC, vA);
+          triNormal.crossVectors(e1, e2);
+          const areaSq = triNormal.lengthSq();
+          if (areaSq < 1e-12) continue;
+          triNormal.divideScalar(Math.sqrt(areaSq));
+
+          const nDotCam = triNormal.dot(toCam);
+          if (refNormalDotCam === null) {
+            triCenter.addVectors(vA, vB).add(vC).multiplyScalar(1 / 3);
+            const minD = Math.min(triCenter.distanceToSquared(p1), triCenter.distanceToSquared(p2));
+            if (minD < minRefDistSq) {
+              minRefDistSq = minD;
+              fallbackNormalDotCam = nDotCam;
+            }
+          }
+
+          candidateTris.push({
+            a: vA.clone(), b: vB.clone(), c: vC.clone(),
+            dA: dA0, dB: dB0, dC: dC0, nDotCam
+          });
+        }
+      });
+
+      if (candidateTris.length === 0) return null;
+      if (refNormalDotCam === null) refNormalDotCam = fallbackNormalDotCam;
+      const normalSign = refNormalDotCam >= 0 ? 1 : -1;
+
+      function sliceTriangles(sameSideOnly) {
+        const segments = [];
+        const minSegLenSq = (sliceEps * 0.5) * (sliceEps * 0.5);
+
+        for (let i = 0; i < candidateTris.length; i++) {
+          const tri = candidateTris[i];
+          if (sameSideOnly && (tri.nDotCam * normalSign) < -0.05) continue;
+
+          const dA = tri.dA, dB = tri.dB, dC = tri.dC;
+          if ((dA > sliceEps && dB > sliceEps && dC > sliceEps) ||
+              (dA < -sliceEps && dB < -sliceEps && dC < -sliceEps)) {
+            continue;
+          }
+
+          const pts = [];
+          const addUnique = (pt) => {
+            for (let k = 0; k < pts.length; k++) {
+              if (pts[k].distanceToSquared(pt) <= minSegLenSq) return;
+            }
+            pts.push(pt);
+          };
+
+          if (Math.abs(dA) <= sliceEps) addUnique(tri.a.clone());
+          if (Math.abs(dB) <= sliceEps) addUnique(tri.b.clone());
+          if (Math.abs(dC) <= sliceEps) addUnique(tri.c.clone());
+
+          if (dA * dB < 0) addUnique(new THREE.Vector3().lerpVectors(tri.a, tri.b, dA / (dA - dB)));
+          if (dB * dC < 0) addUnique(new THREE.Vector3().lerpVectors(tri.b, tri.c, dB / (dB - dC)));
+          if (dC * dA < 0) addUnique(new THREE.Vector3().lerpVectors(tri.c, tri.a, dC / (dC - dA)));
+
+          if (pts.length === 2) {
+            if (pts[0].distanceToSquared(pts[1]) > minSegLenSq) segments.push([pts[0], pts[1]]);
+          } else if (pts.length === 3) {
+            segments.push([pts[0], pts[1]], [pts[1], pts[2]], [pts[2], pts[0]]);
+          }
+        }
+        return segments;
+      }
+
+      function solveShortestSectionPath(segments, allowGapBridging) {
+        if (!segments || segments.length === 0) return null;
+
+        const nodes = [];
+        const cellMap = new Map();
+        const adj = [];
+        const weldTolSq = weldTol * weldTol;
+
+        function getOrCreateNode(pt) {
+          const gx = Math.round(pt.x / weldTol);
+          const gy = Math.round(pt.y / weldTol);
+          const gz = Math.round(pt.z / weldTol);
+
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dz = -1; dz <= 1; dz++) {
+                const bucket = cellMap.get(`${gx + dx}_${gy + dy}_${gz + dz}`);
+                if (bucket) {
+                  for (let i = 0; i < bucket.length; i++) {
+                    const idx = bucket[i];
+                    if (nodes[idx].distanceToSquared(pt) <= weldTolSq) return idx;
+                  }
                 }
               }
             }
           }
+
+          const newIdx = nodes.length;
+          nodes.push(pt.clone());
+          adj.push([]);
+          const key = `${gx}_${gy}_${gz}`;
+          if (!cellMap.has(key)) cellMap.set(key, []);
+          cellMap.get(key).push(newIdx);
+          return newIdx;
         }
 
-        const newIdx = nodes.length;
-        nodes.push(pt.clone());
-        adj.push([]);
-        const key = `${gx}_${gy}_${gz}`;
-        if (!cellMap.has(key)) cellMap.set(key, []);
-        cellMap.get(key).push(newIdx);
-        return newIdx;
-      }
-
-      function addEdge(u, v) {
-        if (u === v) return;
-        const w = nodes[u].distanceTo(nodes[v]);
-        if (w < 1e-8) return;
-        adj[u].push({ to: v, w });
-        adj[v].push({ to: u, w });
-      }
-
-      const segNodePairs = [];
-      segments.forEach(([s0, s1]) => {
-        const u = getOrCreateNode(s0);
-        const v = getOrCreateNode(s1);
-        if (u !== v) {
-          addEdge(u, v);
-          segNodePairs.push([u, v]);
-        }
-      });
-
-      if (segNodePairs.length === 0) return null;
-
-      const attachPairs = [];
-      const maxAttachSq = maxAttachDist * maxAttachDist;
-
-      function attachEndpointToGraph(targetPt) {
-        let bestDistSq = Infinity;
-        let bestProj = null;
-        let bestPair = null;
-
-        const ab = new THREE.Vector3(), ap = new THREE.Vector3(), proj = new THREE.Vector3();
-        for (let i = 0; i < segNodePairs.length; i++) {
-          const [u, v] = segNodePairs[i];
-          const a = nodes[u], b = nodes[v];
-          ab.subVectors(b, a);
-          const lenSq = ab.lengthSq();
-          if (lenSq < 1e-12) continue;
-          ap.subVectors(targetPt, a);
-          const t = THREE.MathUtils.clamp(ap.dot(ab) / lenSq, 0, 1);
-          proj.copy(a).addScaledVector(ab, t);
-          const dSq = proj.distanceToSquared(targetPt);
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            bestProj = proj.clone();
-            bestPair = [u, v];
-          }
+        function addEdge(u, v) {
+          if (u === v) return;
+          const w = nodes[u].distanceTo(nodes[v]);
+          if (w < 1e-8) return;
+          adj[u].push({ to: v, w });
+          adj[v].push({ to: u, w });
         }
 
-        if (!bestPair || bestDistSq > maxAttachSq) {
-          attachPairs.push(null);
-          return -1;
-        }
-
-        attachPairs.push(bestPair);
-        const projNode = getOrCreateNode(bestProj);
-        addEdge(projNode, bestPair[0]);
-        addEdge(projNode, bestPair[1]);
-
-        if (bestDistSq > weldTolSq) {
-          const exactNode = getOrCreateNode(targetPt);
-          addEdge(exactNode, projNode);
-          return exactNode;
-        }
-        return projNode;
-      }
-
-      const startNode = attachEndpointToGraph(p1);
-      const endNode = attachEndpointToGraph(p2);
-      if (startNode === -1 || endNode === -1) return null;
-
-      const pairA = attachPairs[0];
-      const pairB = attachPairs[1];
-      if (pairA && pairB &&
-          ((pairA[0] === pairB[0] && pairA[1] === pairB[1]) ||
-           (pairA[0] === pairB[1] && pairA[1] === pairB[0]))) {
-        addEdge(startNode, endNode);
-      }
-
-      if (allowGapBridging) {
-        const openEnds = [];
-        for (let i = 0; i < nodes.length; i++) {
-          if (adj[i].length === 1 && i !== startNode && i !== endNode) openEnds.push(i);
-        }
-        for (let i = 0; i < openEnds.length; i++) {
-          for (let j = i + 1; j < openEnds.length; j++) {
-            const u = openEnds[i], v = openEnds[j];
-            const d = nodes[u].distanceTo(nodes[v]);
-            if (d > weldTol && d <= maxBridgeDist) addEdge(u, v);
-          }
-        }
-      }
-
-      const n = nodes.length;
-      const dist = new Float64Array(n).fill(Infinity);
-      const prev = new Int32Array(n).fill(-1);
-      const hd = [];
-      const hn = [];
-
-      const pushHeap = (d, node) => {
-        hd.push(d);
-        hn.push(node);
-        let i = hd.length - 1;
-        while (i > 0) {
-          const p = (i - 1) >> 1;
-          if (hd[p] <= hd[i]) break;
-          const td = hd[p]; hd[p] = hd[i]; hd[i] = td;
-          const tn = hn[p]; hn[p] = hn[i]; hn[i] = tn;
-          i = p;
-        }
-      };
-
-      const popHeap = () => {
-        const topD = hd[0];
-        const topN = hn[0];
-        const lastD = hd.pop();
-        const lastN = hn.pop();
-        if (hd.length > 0) {
-          hd[0] = lastD;
-          hn[0] = lastN;
-          let i = 0;
-          const len = hd.length;
-          while (true) {
-            const l = (i << 1) + 1;
-            const r = l + 1;
-            let m = i;
-            if (l < len && hd[l] < hd[m]) m = l;
-            if (r < len && hd[r] < hd[m]) m = r;
-            if (m === i) break;
-            const td = hd[m]; hd[m] = hd[i]; hd[i] = td;
-            const tn = hn[m]; hn[m] = hn[i]; hn[i] = tn;
-            i = m;
-          }
-        }
-        return [topD, topN];
-      };
-
-      dist[startNode] = 0;
-      pushHeap(0, startNode);
-
-      while (hd.length > 0) {
-        const [d, u] = popHeap();
-        if (d > dist[u]) continue;
-        if (u === endNode) break;
-
-        const neighbors = adj[u];
-        for (let k = 0; k < neighbors.length; k++) {
-          const edge = neighbors[k];
-          const nd = d + edge.w;
-          if (nd < dist[edge.to]) {
-            dist[edge.to] = nd;
-            prev[edge.to] = u;
-            pushHeap(nd, edge.to);
-          }
-        }
-      }
-
-      if (!isFinite(dist[endNode])) return null;
-
-      const pathPoints = [];
-      let curr = endNode;
-      while (curr !== -1) {
-        pathPoints.push(nodes[curr]);
-        curr = prev[curr];
-      }
-      pathPoints.reverse();
-
-      let totalLen = 0;
-      for (let i = 0; i < pathPoints.length - 1; i++) {
-        totalLen += pathPoints[i].distanceTo(pathPoints[i + 1]);
-      }
-      return { pathPoints, totalLen, isFallback: allowGapBridging };
-    }
-
-    function solveDisconnectedFallback(segments) {
-      const midPoints = [];
-      const rel = new THREE.Vector3();
-      const minStep = Math.max(chordDist * 0.005, 0.002);
-
-      segments.forEach(([s0, s1]) => {
-        [s0, s1].forEach((pt) => {
-          rel.subVectors(pt, p1);
-          const along = rel.dot(chordDir);
-          if (along > minStep && along < chordDist - minStep) {
-            midPoints.push({ pt: pt.clone(), along });
+        const segNodePairs = [];
+        segments.forEach(([s0, s1]) => {
+          const u = getOrCreateNode(s0);
+          const v = getOrCreateNode(s1);
+          if (u !== v) {
+            addEdge(u, v);
+            segNodePairs.push([u, v]);
           }
         });
-      });
 
-      midPoints.sort((a, b) => a.along - b.along);
+        if (segNodePairs.length === 0) return null;
 
-      const pathPoints = [p1.clone()];
-      let lastAlong = 0;
-      for (let i = 0; i < midPoints.length; i++) {
-        const item = midPoints[i];
-        if (item.along - lastAlong >= minStep && item.pt.distanceTo(pathPoints[pathPoints.length - 1]) >= minStep) {
-          pathPoints.push(item.pt);
-          lastAlong = item.along;
+        const attachPairs = [];
+        const maxAttachSq = maxAttachDist * maxAttachDist;
+
+        function attachEndpointToGraph(targetPt) {
+          let bestDistSq = Infinity, bestProj = null, bestPair = null;
+          const ab = new THREE.Vector3(), ap = new THREE.Vector3(), proj = new THREE.Vector3();
+          for (let i = 0; i < segNodePairs.length; i++) {
+            const [u, v] = segNodePairs[i];
+            const a = nodes[u], b = nodes[v];
+            ab.subVectors(b, a);
+            const lenSq = ab.lengthSq();
+            if (lenSq < 1e-12) continue;
+            ap.subVectors(targetPt, a);
+            const t = THREE.MathUtils.clamp(ap.dot(ab) / lenSq, 0, 1);
+            proj.copy(a).addScaledVector(ab, t);
+            const dSq = proj.distanceToSquared(targetPt);
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestProj = proj.clone();
+              bestPair = [u, v];
+            }
+          }
+
+          if (!bestPair || bestDistSq > maxAttachSq) {
+            attachPairs.push(null);
+            return -1;
+          }
+
+          attachPairs.push(bestPair);
+          const projNode = getOrCreateNode(bestProj);
+          addEdge(projNode, bestPair[0]);
+          addEdge(projNode, bestPair[1]);
+
+          if (bestDistSq > weldTolSq) {
+            const exactNode = getOrCreateNode(targetPt);
+            addEdge(exactNode, projNode);
+            return exactNode;
+          }
+          return projNode;
+        }
+
+        const startNode = attachEndpointToGraph(p1);
+        const endNode = attachEndpointToGraph(p2);
+        if (startNode === -1 || endNode === -1) return null;
+
+        const pairA = attachPairs[0], pairB = attachPairs[1];
+        if (pairA && pairB &&
+            ((pairA[0] === pairB[0] && pairA[1] === pairB[1]) ||
+             (pairA[0] === pairB[1] && pairA[1] === pairB[0]))) {
+          addEdge(startNode, endNode);
+        }
+
+        if (allowGapBridging) {
+          const openEnds = [];
+          for (let i = 0; i < nodes.length; i++) {
+            if (adj[i].length === 1 && i !== startNode && i !== endNode) openEnds.push(i);
+          }
+          for (let i = 0; i < openEnds.length; i++) {
+            for (let j = i + 1; j < openEnds.length; j++) {
+              const u = openEnds[i], v = openEnds[j];
+              const d = nodes[u].distanceTo(nodes[v]);
+              if (d > weldTol && d <= maxBridgeDist) addEdge(u, v);
+            }
+          }
+        }
+
+        const n = nodes.length;
+        const dist = new Float64Array(n).fill(Infinity);
+        const prev = new Int32Array(n).fill(-1);
+        const hd = [], hn = [];
+
+        const pushHeap = (d, node) => {
+          hd.push(d); hn.push(node);
+          let i = hd.length - 1;
+          while (i > 0) {
+            const p = (i - 1) >> 1;
+            if (hd[p] <= hd[i]) break;
+            [hd[p], hd[i]] = [hd[i], hd[p]];
+            [hn[p], hn[i]] = [hn[i], hn[p]];
+            i = p;
+          }
+        };
+
+        const popHeap = () => {
+          const topD = hd[0], topN = hn[0];
+          const lastD = hd.pop(), lastN = hn.pop();
+          if (hd.length > 0) {
+            hd[0] = lastD; hn[0] = lastN;
+            let i = 0, len = hd.length;
+            while (true) {
+              const l = (i << 1) + 1, r = l + 1;
+              let m = i;
+              if (l < len && hd[l] < hd[m]) m = l;
+              if (r < len && hd[r] < hd[m]) m = r;
+              if (m === i) break;
+              [hd[m], hd[i]] = [hd[i], hd[m]];
+              [hn[m], hn[i]] = [hn[i], hn[m]];
+              i = m;
+            }
+          }
+          return [topD, topN];
+        };
+
+        dist[startNode] = 0;
+        pushHeap(0, startNode);
+
+        while (hd.length > 0) {
+          const [d, u] = popHeap();
+          if (d > dist[u]) continue;
+          if (u === endNode) break;
+          const neighbors = adj[u];
+          for (let k = 0; k < neighbors.length; k++) {
+            const edge = neighbors[k];
+            const nd = d + edge.w;
+            if (nd < dist[edge.to]) {
+              dist[edge.to] = nd;
+              prev[edge.to] = u;
+              pushHeap(nd, edge.to);
+            }
+          }
+        }
+
+        if (!isFinite(dist[endNode])) return null;
+
+        const pathPoints = [];
+        let curr = endNode;
+        while (curr !== -1) { pathPoints.push(nodes[curr]); curr = prev[curr]; }
+        pathPoints.reverse();
+
+        let totalLen = 0;
+        for (let i = 0; i < pathPoints.length - 1; i++) {
+          totalLen += pathPoints[i].distanceTo(pathPoints[i + 1]);
+        }
+        return { pathPoints, totalLen, isFallback: allowGapBridging };
+      }
+
+      const sameSideSegs = sliceTriangles(true);
+      let res = solveShortestSectionPath(sameSideSegs, false);
+      if (!res) {
+        const allSegs = sliceTriangles(false);
+        res = solveShortestSectionPath(allSegs, false) || solveShortestSectionPath(allSegs, true);
+      }
+      return res;
+    }
+
+    function solveRaySweepBackup(targetMeshes, planeNormal) {
+      const sweepDir = new THREE.Vector3().crossVectors(planeNormal, chordDir);
+      if (sweepDir.lengthSq() < 1e-10) return null;
+      sweepDir.normalize();
+      if (sweepDir.dot(toCam) < 0) sweepDir.negate();
+
+      const steps = 40;
+      const span = Math.max(chordDist * 0.75, touchTol * 6);
+      const raycaster = new THREE.Raycaster();
+      const negSweep = sweepDir.clone().negate();
+      const origin = new THREE.Vector3();
+      const basePt = new THREE.Vector3();
+      const pts = [p1.clone()];
+      let hitCount = 0;
+
+      for (let s = 1; s < steps; s++) {
+        basePt.lerpVectors(p1, p2, s / steps);
+        origin.copy(basePt).addScaledVector(sweepDir, span);
+        raycaster.set(origin, negSweep);
+        raycaster.far = span * 2;
+        const hits = raycaster.intersectObjects(targetMeshes, false);
+        if (hits.length > 0) {
+          const prevPt = pts[pts.length - 1];
+          let bestHit = hits[0].point;
+          let bestDistSq = bestHit.distanceToSquared(prevPt);
+          for (let h = 1; h < hits.length; h++) {
+            const dSq = hits[h].point.distanceToSquared(prevPt);
+            if (dSq < bestDistSq) { bestDistSq = dSq; bestHit = hits[h].point; }
+          }
+          if (bestHit.distanceTo(basePt) <= span * 0.85) {
+            pts.push(bestHit.clone());
+            hitCount++;
+          }
         }
       }
-      pathPoints.push(p2.clone());
 
+      if (hitCount < 4) return null;
+      pts.push(p2.clone());
       let totalLen = 0;
-      for (let i = 0; i < pathPoints.length - 1; i++) {
-        totalLen += pathPoints[i].distanceTo(pathPoints[i + 1]);
+      for (let i = 0; i < pts.length - 1; i++) totalLen += pts[i].distanceTo(pts[i + 1]);
+      return { pathPoints: pts, totalLen: Math.max(totalLen, chordDist), isFallback: true };
+    }
+
+    let bestFallback = null;
+    for (let g = 0; g < meshGroupCandidates.length; g++) {
+      const grp = meshGroupCandidates[g];
+      const planes = buildCandidatePlanes(grp);
+      for (let p = 0; p < planes.length; p++) {
+        const solved = solveForMeshGroupAndPlane(grp, planes[p]);
+        if (solved) {
+          if (!solved.isFallback) {
+            return {
+              chordDist,
+              finalArc: Math.max(solved.totalLen, chordDist),
+              pathPoints: solved.pathPoints,
+              isFallback: false
+            };
+          }
+          if (!bestFallback) bestFallback = solved;
+        }
       }
-      return { pathPoints, totalLen: Math.max(totalLen, chordDist), isFallback: true };
+      if (!bestFallback && planes.length > 0) {
+        const rayRes = solveRaySweepBackup(grp, planes[0]);
+        if (rayRes) bestFallback = rayRes;
+      }
     }
 
-    const sameSideSegs = sliceTriangles(true);
-    let result = solveShortestSectionPath(sameSideSegs, false);
-
-    if (!result) {
-      const allSegs = sliceTriangles(false);
-      result = solveShortestSectionPath(allSegs, false) || solveShortestSectionPath(allSegs, true);
-    }
-
-    if (!result) {
-      const fallbackSegs = sameSideSegs.length > 0 ? sameSideSegs : sliceTriangles(false);
-      result = solveDisconnectedFallback(fallbackSegs);
+    if (bestFallback) {
+      return {
+        chordDist,
+        finalArc: Math.max(bestFallback.totalLen, chordDist),
+        pathPoints: bestFallback.pathPoints,
+        isFallback: bestFallback.isFallback
+      };
     }
 
     return {
       chordDist,
-      finalArc: Math.max(result.totalLen, chordDist),
-      pathPoints: result.pathPoints,
-      isFallback: result.isFallback
+      finalArc: chordDist,
+      pathPoints: [p1.clone(), p2.clone()],
+      isFallback: true
     };
   }
 
