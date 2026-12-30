@@ -1,0 +1,1118 @@
+<!DOCTYPE html>
+<html lang="ml">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>CSL 3D Model Library</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --card-sub: #f8fafc;
+      --header-bg: rgba(255, 255, 255, 0.92);
+      --border: #cbd5e1;
+      --border-soft: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #0284c7;
+      --accent-bright: #0369a1;
+      --accent-soft: rgba(2, 132, 199, 0.12);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.12);
+      --warn: #d97706;
+      --err: #dc2626;
+      --err-soft: rgba(220, 38, 38, 0.12);
+      --input-bg: #ffffff;
+    }
+
+    body.dark-mode {
+      --bg: #000000;
+      --card: rgba(15, 23, 42, 0.94);
+      --card-sub: #0b1120;
+      --header-bg: rgba(9, 13, 22, 0.92);
+      --border: #334155;
+      --border-soft: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #0284c7;
+      --accent-bright: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --ok: #10b981;
+      --ok-soft: rgba(16, 185, 129, 0.14);
+      --warn: #fbbf24;
+      --err: #ef4444;
+      --err-soft: rgba(239, 68, 68, 0.14);
+      --input-bg: #090d16;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-text-size-adjust: 100%;
+    }
+
+    /* ── Lock Screen (PIN 4250) ── */
+    #lockScreen {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .lock-card {
+      width: 100%;
+      max-width: 340px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px 20px;
+      text-align: center;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(12px);
+    }
+
+    .lock-card.shake {
+      animation: shakeX 0.34s ease;
+    }
+
+    @keyframes shakeX {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-9px); }
+      40% { transform: translateX(9px); }
+      60% { transform: translateX(-6px); }
+      80% { transform: translateX(6px); }
+    }
+
+    .lock-icon {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 12px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      color: var(--accent-bright);
+      font-size: 22px;
+    }
+
+    .lock-title {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--text);
+      margin-bottom: 4px;
+    }
+
+    .lock-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 16px;
+    }
+
+    #pinInput {
+      width: 100%;
+      padding: 12px 14px;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.35em;
+      text-align: center;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: var(--input-bg);
+      color: var(--text);
+      outline: none;
+      font-family: monospace;
+    }
+
+    #pinInput:focus {
+      border-color: var(--accent-bright);
+    }
+
+    .lock-err {
+      min-height: 18px;
+      margin-top: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--err);
+    }
+
+    .btn-unlock {
+      width: 100%;
+      margin-top: 10px;
+      padding: 11px;
+      border-radius: 10px;
+      border: 1px solid #38bdf8;
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      color: #ffffff;
+      font-size: 13.5px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+    }
+
+    .btn-lock-back {
+      display: inline-block;
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    /* ── Vault Screen ── */
+    #vaultScreen {
+      display: none;
+      min-height: 100vh;
+      padding-bottom: 28px;
+    }
+
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      padding-top: max(10px, env(safe-area-inset-top));
+      background: var(--header-bg);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+
+    .top-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .top-title-wrap {
+      min-width: 0;
+    }
+
+    .top-title {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--accent-bright);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .top-sub {
+      font-size: 10px;
+      color: var(--muted);
+      font-family: monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .hud-btn {
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-sub);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .hud-btn.icon-only {
+      width: 32px;
+      height: 31px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+    }
+
+    .content {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .search-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    #searchInput {
+      flex: 1;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      outline: none;
+    }
+
+    #searchInput:focus {
+      border-color: var(--accent-bright);
+    }
+
+    .status-bar {
+      padding: 8px 11px;
+      border-radius: 9px;
+      font-size: 11.5px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+    }
+
+    .status-bar.ok {
+      border-color: var(--ok);
+      color: var(--ok);
+      background: var(--ok-soft);
+    }
+
+    .status-bar.err {
+      border-color: var(--err);
+      color: var(--err);
+      background: var(--err-soft);
+    }
+
+    details.ship-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+
+    details.ship-box > summary {
+      padding: 11px 12px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--accent-bright);
+      background: var(--card-sub);
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    details.ship-box > summary::-webkit-details-marker { display: none; }
+
+    details.unit-box {
+      margin: 8px;
+      border: 1px solid var(--border-soft);
+      border-radius: 9px;
+      background: var(--card-sub);
+      overflow: hidden;
+    }
+
+    details.unit-box > summary {
+      padding: 8px 10px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--warn);
+    }
+
+    details.unit-box > summary::-webkit-details-marker { display: none; }
+
+    .folder-meta {
+      font-size: 10.5px;
+      color: var(--muted);
+      font-weight: 600;
+      font-family: monospace;
+    }
+
+    .file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 10px;
+      border-top: 1px solid var(--border-soft);
+      background: var(--card);
+    }
+
+    .file-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .file-name {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .file-meta {
+      font-size: 10.5px;
+      color: var(--muted);
+      font-family: monospace;
+      margin-top: 2px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .saved-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 99px;
+      font-size: 9.5px;
+      font-weight: 800;
+      background: var(--ok-soft);
+      color: var(--ok);
+      border: 1px solid var(--ok);
+    }
+
+    .file-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .btn-open-model {
+      padding: 7px 11px;
+      border-radius: 8px;
+      border: 1px solid #38bdf8;
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn-open-model.is-saved {
+      border-color: #34d399;
+      background: linear-gradient(135deg, #059669, #047857);
+    }
+
+    .btn-redl {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-sub);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .empty-msg {
+      text-align: center;
+      padding: 28px 14px;
+      font-size: 12.5px;
+      color: var(--muted);
+      background: var(--card);
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      line-height: 1.5;
+    }
+
+    /* ── Download Progress Overlay ── */
+    #dlOverlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(0, 0, 0, 0.78);
+      backdrop-filter: blur(8px);
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .dl-card {
+      width: 100%;
+      max-width: 360px;
+      background: var(--card);
+      border: 1.5px solid var(--accent);
+      border-radius: 14px;
+      padding: 18px 16px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.6);
+    }
+
+    .dl-title {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--accent-bright);
+      word-break: break-word;
+    }
+
+    .dl-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+      font-family: monospace;
+    }
+
+    .dl-track {
+      width: 100%;
+      height: 12px;
+      border-radius: 99px;
+      background: var(--border-soft);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      margin-top: 14px;
+      position: relative;
+    }
+
+    .dl-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, #0284c7, #38bdf8, #10b981);
+      transition: width 0.12s linear;
+    }
+
+    .dl-fill.indeterminate {
+      width: 45% !important;
+      animation: dlSlide 1.1s infinite ease-in-out;
+    }
+
+    @keyframes dlSlide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(240%); }
+    }
+
+    .dl-stats {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 8px;
+      font-size: 11px;
+      font-family: monospace;
+      color: var(--text);
+    }
+
+    #dlPct {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--accent-bright);
+    }
+
+    .dl-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 12px;
+      gap: 8px;
+    }
+
+    #dlStatus {
+      font-size: 11px;
+      color: var(--muted);
+      flex: 1;
+    }
+
+    #btnDlCancel {
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--err);
+      background: var(--err-soft);
+      color: var(--err);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body class="dark-mode">
+
+  <!-- 1. Password Screen -->
+  <div id="lockScreen">
+    <div id="lockCard" class="lock-card">
+      <div class="lock-icon">🔒</div>
+      <div class="lock-title">CSL 3D Model Library</div>
+      <div class="lock-sub">മോഡലുകൾ കാണാൻ പാസ്‌വേഡ് നൽകുക</div>
+      <input type="password" id="pinInput" inputmode="numeric" maxlength="10" placeholder="••••" autocomplete="off">
+      <div id="lockErr" class="lock-err"></div>
+      <button type="button" id="btnUnlock" class="btn-unlock">Unlock</button>
+      <a href="./index.html" class="btn-lock-back">⬅ Back to Viewer</a>
+    </div>
+  </div>
+
+  <!-- 2. Models Library Screen -->
+  <div id="vaultScreen">
+    <header class="top-bar">
+      <div class="top-left">
+        <button type="button" id="btnBack" class="hud-btn">⬅ Viewer</button>
+        <div class="top-title-wrap">
+          <div class="top-title">CSL VTS Model Library</div>
+          <div id="repoLabel" class="top-sub">vishnuputhur/server</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="btnRefresh" class="hud-btn icon-only" title="Refresh">↻</button>
+        <button type="button" id="btnTheme" class="hud-btn icon-only" title="Theme">
+          <span id="themeIcon">🌙</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="search-row">
+        <input type="text" id="searchInput" placeholder="🔍 Search Ship / Unit / File..." autocomplete="off">
+      </div>
+      <div id="statusBar" class="status-bar">തയ്യാറാണ്.</div>
+      <div id="treeContainer"></div>
+    </main>
+  </div>
+
+  <!-- 3. Download Progress Overlay -->
+  <div id="dlOverlay">
+    <div class="dl-card">
+      <div id="dlTitle" class="dl-title">Downloading...</div>
+      <div id="dlSub" class="dl-sub"></div>
+      <div class="dl-track">
+        <div id="dlBar" class="dl-fill"></div>
+      </div>
+      <div class="dl-stats">
+        <span id="dlPct">0%</span>
+        <span id="dlBytes">0.00 MB</span>
+        <span id="dlSpeed">-- MB/s</span>
+      </div>
+      <div class="dl-foot">
+        <div id="dlStatus">കണക്ട് ചെയ്യുന്നു...</div>
+        <button type="button" id="btnDlCancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    'use strict';
+
+    // ═══════════════════════════════════════════════════════════
+    // CONFIGURATION
+    // ═══════════════════════════════════════════════════════════
+    const ACCESS_PIN = '4250';
+    const GH_OWNER = 'vishnuputhur';
+    const GH_REPO = 'server';
+    const GH_BRANCH = 'main';
+    const CATALOG_PATH = 'catalog.json';
+
+    // IndexedDB settings (exact match with app.js)
+    const DB_NAME = 'VTSoft_3DM_Storage';
+    const DB_VERSION = 3;
+    const STORE_NAME = 'models';
+
+    let catalogItems = [];
+    let savedMap = new Map(); // normalizedName -> { size, timestamp }
+    let activeAbort = null;
+    let isDarkMode = true;
+
+    const els = {
+      lockScreen: document.getElementById('lockScreen'),
+      lockCard: document.getElementById('lockCard'),
+      pinInput: document.getElementById('pinInput'),
+      btnUnlock: document.getElementById('btnUnlock'),
+      lockErr: document.getElementById('lockErr'),
+      vaultScreen: document.getElementById('vaultScreen'),
+      btnBack: document.getElementById('btnBack'),
+      btnRefresh: document.getElementById('btnRefresh'),
+      btnTheme: document.getElementById('btnTheme'),
+      themeIcon: document.getElementById('themeIcon'),
+      repoLabel: document.getElementById('repoLabel'),
+      searchInput: document.getElementById('searchInput'),
+      statusBar: document.getElementById('statusBar'),
+      tree: document.getElementById('treeContainer'),
+      dlOverlay: document.getElementById('dlOverlay'),
+      dlTitle: document.getElementById('dlTitle'),
+      dlSub: document.getElementById('dlSub'),
+      dlBar: document.getElementById('dlBar'),
+      dlPct: document.getElementById('dlPct'),
+      dlBytes: document.getElementById('dlBytes'),
+      dlSpeed: document.getElementById('dlSpeed'),
+      dlStatus: document.getElementById('dlStatus'),
+      btnDlCancel: document.getElementById('btnDlCancel')
+    };
+
+    function getNormalizedVtsName(name) {
+      return String(name || 'model.vts').trim().toLowerCase().replace(/\.[^/.]+$/, '') + '.vts';
+    }
+
+    function applyTheme(dark) {
+      isDarkMode = Boolean(dark);
+      document.body.classList.toggle('dark-mode', isDarkMode);
+      els.themeIcon.textContent = isDarkMode ? '🌙' : '☀️';
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute('content', isDarkMode ? '#000000' : '#f1f5f9');
+    }
+
+    function setStatus(msg, kind) {
+      els.statusBar.textContent = msg;
+      els.statusBar.className = 'status-bar' + (kind ? ' ' + kind : '');
+    }
+
+    function formatMB(bytes) {
+      return (Number(bytes || 0) / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function encodeRepoPath(p) {
+      return String(p || '').split('/').map(s => encodeURIComponent(s)).join('/');
+    }
+
+    function buildRawUrl(repoPath, cacheBust) {
+      const base = `https://raw.githubusercontent.com/${encodeURIComponent(GH_OWNER)}/${encodeURIComponent(GH_REPO)}/${encodeURIComponent(GH_BRANCH)}/${encodeRepoPath(repoPath)}`;
+      return cacheBust ? `${base}?t=${Date.now()}` : base;
+    }
+
+    // ── IndexedDB Helpers (duplicate-free lowercase sync with app.js) ──
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (e) => {
+          const d = e.target.result;
+          if (!d.objectStoreNames.contains(STORE_NAME)) {
+            const st = d.createObjectStore(STORE_NAME, { keyPath: 'name' });
+            st.createIndex('timestamp', 'timestamp', { unique: false });
+          }
+        };
+        req.onsuccess = (e) => resolve(e.target.result);
+        req.onerror = (e) => reject(e.target.error || new Error('IndexedDB തുറക്കാനായില്ല.'));
+      });
+    }
+
+    async function loadSavedMeta() {
+      const map = new Map();
+      let d = null;
+      try {
+        d = await openDB();
+        await new Promise((resolve) => {
+          const tx = d.transaction([STORE_NAME], 'readonly');
+          const req = tx.objectStore(STORE_NAME).getAll();
+          req.onsuccess = () => {
+            (req.result || []).forEach(rec => {
+              if (rec && rec.name) {
+                map.set(getNormalizedVtsName(rec.name), {
+                  size: rec.size || '',
+                  timestamp: rec.timestamp || 0
+                });
+              }
+            });
+            resolve();
+          };
+          req.onerror = () => resolve();
+        });
+      } catch (e) {
+      } finally {
+        if (d) d.close();
+      }
+      savedMap = map;
+    }
+
+    async function saveModelBufferToDB(name, buffer) {
+      const normName = getNormalizedVtsName(name);
+      const d = await openDB();
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = d.transaction([STORE_NAME], 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          const keysReq = store.getAllKeys();
+          keysReq.onsuccess = () => {
+            (keysReq.result || []).forEach((k) => {
+              if (getNormalizedVtsName(k) === normName && k !== normName) {
+                store.delete(k);
+              }
+            });
+            store.put({
+              name: normName,
+              buffer: buffer,
+              size: (buffer.byteLength / (1024 * 1024)).toFixed(2) + ' MB',
+              timestamp: Date.now()
+            });
+          };
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('IndexedDB സേവ് പിശക്.'));
+        });
+      } finally {
+        d.close();
+      }
+      return normName;
+    }
+
+    async function touchModelTimestamp(name) {
+      const normName = getNormalizedVtsName(name);
+      const d = await openDB();
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = d.transaction([STORE_NAME], 'readwrite');
+          const st = tx.objectStore(STORE_NAME);
+          const g = st.get(normName);
+          g.onsuccess = () => {
+            const rec = g.result;
+            if (!rec) { reject(new Error('സേവ് ചെയ്ത ഫയൽ കണ്ടെത്തിയില്ല.')); return; }
+            rec.timestamp = Date.now();
+            st.put(rec);
+          };
+          g.onerror = () => reject(g.error || new Error('Read error'));
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('Update error'));
+        });
+      } finally {
+        d.close();
+      }
+      return normName;
+    }
+
+    function redirectToViewer(fileName) {
+      const normName = getNormalizedVtsName(fileName);
+      try { sessionStorage.setItem('vts_auto_open', normName); } catch (e) {}
+      window.location.href = './index.html?open=' + encodeURIComponent(normName);
+    }
+
+    // Strict VTS2 validation (matches vts-core.js v4.0.8)
+    function isValidVts2Bytes(buf) {
+      if (!buf || buf.byteLength < 36) return false;
+      const u = new Uint8Array(buf, 0, 4);
+      return u[0] === 0x56 && u[1] === 0x54 && u[2] === 0x53 && u[3] === 0x32;
+    }
+
+    // ── Password Check ──
+    function tryUnlock() {
+      const val = els.pinInput.value.trim();
+      if (val === ACCESS_PIN) {
+        els.lockErr.textContent = '';
+        els.pinInput.value = '';
+        els.lockScreen.style.display = 'none';
+        els.vaultScreen.style.display = 'block';
+        loadLibrary();
+      } else {
+        els.lockErr.textContent = 'തെറ്റായ പാസ്‌വേഡ്. വീണ്ടും ശ്രമിക്കുക.';
+        els.pinInput.value = '';
+        els.lockCard.classList.remove('shake');
+        void els.lockCard.offsetWidth;
+        els.lockCard.classList.add('shake');
+        els.pinInput.focus();
+      }
+    }
+
+    // ── Load Catalog from GitHub ──
+    async function loadLibrary() {
+      els.repoLabel.textContent = `${GH_OWNER}/${GH_REPO}`;
+      setStatus('മോഡൽ ലിസ്റ്റ് ലോഡ് ചെയ്യുന്നു...');
+      els.btnRefresh.disabled = true;
+
+      try {
+        await loadSavedMeta();
+        const res = await fetch(buildRawUrl(CATALOG_PATH, true), { cache: 'no-store' });
+        if (res.status === 404) {
+          catalogItems = [];
+          renderTree();
+          setStatus('ഇതുവരെ മോഡലുകൾ അപ്‌ലോഡ് ചെയ്തിട്ടില്ല (admin.html വഴി ആദ്യ .vts അപ്‌ലോഡ് ചെയ്യുക).', 'err');
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        const data = await res.json();
+        catalogItems = Array.isArray(data.items) ? data.items : [];
+        renderTree();
+        const updatedTxt = data.updatedAt ? ` • പുതുക്കിയത്: ${new Date(data.updatedAt).toLocaleString()}` : '';
+        setStatus(`${catalogItems.length} മോഡൽ കണ്ടെത്തി${updatedTxt}`, 'ok');
+      } catch (err) {
+        catalogItems = [];
+        renderTree();
+        setStatus('ലിസ്റ്റ് ലോഡ് ചെയ്യാനായില്ല (ഇന്റർനെറ്റ് പരിശോധിക്കുക): ' + err.message, 'err');
+      } finally {
+        els.btnRefresh.disabled = false;
+      }
+    }
+
+    // ── Render Ship -> Unit Tree ──
+    function renderTree() {
+      const q = els.searchInput.value.trim().toLowerCase();
+      els.tree.innerHTML = '';
+
+      const filtered = catalogItems.filter(it => {
+        if (!q) return true;
+        return `${it.ship || ''} ${it.unit || ''} ${it.name || ''}`.toLowerCase().includes(q);
+      });
+
+      if (filtered.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-msg';
+        empty.textContent = catalogItems.length === 0
+          ? 'ഇതുവരെ മോഡലുകൾ ലഭ്യമല്ല.'
+          : 'തിരയലിന് അനുയോജ്യമായ മോഡൽ കണ്ടെത്തിയില്ല.';
+        els.tree.appendChild(empty);
+        return;
+      }
+
+      const shipMap = new Map();
+      filtered.forEach(it => {
+        const s = it.ship || 'General';
+        const u = it.unit || 'General';
+        if (!shipMap.has(s)) shipMap.set(s, new Map());
+        const uMap = shipMap.get(s);
+        if (!uMap.has(u)) uMap.set(u, []);
+        uMap.get(u).push(it);
+      });
+
+      [...shipMap.keys()].sort().forEach(shipName => {
+        const uMap = shipMap.get(shipName);
+        let shipBytes = 0, shipFiles = 0;
+        uMap.forEach(arr => arr.forEach(f => { shipBytes += Number(f.size || 0); shipFiles++; }));
+
+        const shipDet = document.createElement('details');
+        shipDet.className = 'ship-box';
+        shipDet.open = true;
+
+        const shipSum = document.createElement('summary');
+        const shipTitle = document.createElement('span');
+        shipTitle.textContent = `📁 ${shipName}`;
+        const shipMeta = document.createElement('span');
+        shipMeta.className = 'folder-meta';
+        shipMeta.textContent = `${shipFiles} files • ${formatMB(shipBytes)}`;
+        shipSum.append(shipTitle, shipMeta);
+        shipDet.appendChild(shipSum);
+
+        [...uMap.keys()].sort().forEach(unitName => {
+          const files = uMap.get(unitName);
+          const unitDet = document.createElement('details');
+          unitDet.className = 'unit-box';
+          unitDet.open = true;
+
+          const unitSum = document.createElement('summary');
+          const uTitle = document.createElement('span');
+          uTitle.textContent = `📂 ${unitName}`;
+          const uMeta = document.createElement('span');
+          uMeta.className = 'folder-meta';
+          uMeta.textContent = `${files.length}`;
+          unitSum.append(uTitle, uMeta);
+          unitDet.appendChild(unitSum);
+
+          files.forEach(item => {
+            const normName = getNormalizedVtsName(item.name);
+            const isSaved = savedMap.has(normName);
+
+            const row = document.createElement('div');
+            row.className = 'file-row';
+
+            const info = document.createElement('div');
+            info.className = 'file-info';
+
+            const nm = document.createElement('div');
+            nm.className = 'file-name';
+            nm.textContent = item.name;
+
+            const mt = document.createElement('div');
+            mt.className = 'file-meta';
+            const dt = item.updatedAt ? new Date(item.updatedAt).toLocaleDateString() : '';
+            const txtSpan = document.createElement('span');
+            txtSpan.textContent = `${formatMB(item.size)}${dt ? ' • ' + dt : ''}`;
+            mt.appendChild(txtSpan);
+
+            if (isSaved) {
+              const badge = document.createElement('span');
+              badge.className = 'saved-badge';
+              badge.textContent = 'Saved';
+              mt.appendChild(badge);
+            }
+
+            info.append(nm, mt);
+
+            const acts = document.createElement('div');
+            acts.className = 'file-actions';
+
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'btn-open-model' + (isSaved ? ' is-saved' : '');
+            openBtn.textContent = isSaved ? 'Open' : 'Download';
+            openBtn.addEventListener('click', () => {
+              if (isSaved) openFromLocalCache(item);
+              else downloadAndOpen(item);
+            });
+            acts.appendChild(openBtn);
+
+            if (isSaved) {
+              const reDlBtn = document.createElement('button');
+              reDlBtn.type = 'button';
+              reDlBtn.className = 'btn-redl';
+              reDlBtn.title = 'Re-download latest';
+              reDlBtn.textContent = '↻';
+              reDlBtn.addEventListener('click', () => downloadAndOpen(item));
+              acts.appendChild(reDlBtn);
+            }
+
+            row.append(info, acts);
+            unitDet.appendChild(row);
+          });
+
+          shipDet.appendChild(unitDet);
+        });
+
+        els.tree.appendChild(shipDet);
+      });
+    }
+
+    async function openFromLocalCache(item) {
+      try {
+        const normName = await touchModelTimestamp(item.name);
+        redirectToViewer(normName);
+      } catch (e) {
+        downloadAndOpen(item);
+      }
+    }
+
+    // ── Streaming Download with Live Progress Bar ──
+    async function downloadAndOpen(item) {
+      if (activeAbort) return;
+      activeAbort = new AbortController();
+
+      els.dlTitle.textContent = item.name;
+      els.dlSub.textContent = `${item.ship || 'General'} / ${item.unit || 'General'}`;
+      els.dlBar.classList.remove('indeterminate');
+      els.dlBar.style.width = '0%';
+      els.dlPct.textContent = '0%';
+      els.dlBytes.textContent = `0.00 / ${formatMB(item.size)}`;
+      els.dlSpeed.textContent = '-- MB/s';
+      els.dlStatus.textContent = 'സെർവറുമായി ബന്ധപ്പെടുന്നു...';
+      els.btnDlCancel.disabled = false;
+      els.dlOverlay.style.display = 'flex';
+
+      try {
+        const res = await fetch(buildRawUrl(item.path, true), {
+          cache: 'no-store',
+          signal: activeAbort.signal
+        });
+
+        if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+
+        const headerLen = Number(res.headers.get('content-length')) || 0;
+        const catalogBytes = Number(item.size) || 0;
+        const totalBytes = catalogBytes > 0 ? catalogBytes : headerLen;
+
+        let buffer;
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader();
+          const chunks = [];
+          let received = 0;
+          const tStart = performance.now();
+
+          if (totalBytes <= 0) els.dlBar.classList.add('indeterminate');
+          els.dlStatus.textContent = 'ഡൗൺലോഡ് ചെയ്യുന്നു...';
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            received += value.byteLength;
+
+            const elapsedSec = Math.max((performance.now() - tStart) / 1000, 0.05);
+            const speedMBs = (received / (1024 * 1024)) / elapsedSec;
+            els.dlSpeed.textContent = `${speedMBs.toFixed(2)} MB/s`;
+
+            if (totalBytes > 0) {
+              const pct = Math.min(99, Math.round((received / totalBytes) * 100));
+              els.dlBar.style.width = `${pct}%`;
+              els.dlPct.textContent = `${pct}%`;
+              els.dlBytes.textContent = `${formatMB(received)} / ${formatMB(totalBytes)}`;
+            } else {
+              els.dlPct.textContent = '...';
+              els.dlBytes.textContent = formatMB(received);
+            }
+          }
+
+          const merged = new Uint8Array(received);
+          let off = 0;
+          for (let i = 0; i < chunks.length; i++) {
+            merged.set(chunks[i], off);
+            off += chunks[i].byteLength;
+          }
+          buffer = merged.buffer;
+        } else {
+          els.dlBar.classList.add('indeterminate');
+          els.dlStatus.textContent = 'ഡൗൺലോഡ് ചെയ്യുന്നു...';
+          buffer = await res.arrayBuffer();
+        }
+
+        if (!isValidVts2Bytes(buffer)) {
+          throw new Error('ലഭിച്ച ഫയൽ ശരിയായ VTS2 (.vts) ഫോർമാറ്റിലല്ല.');
+        }
+
+        els.btnDlCancel.disabled = true;
+        els.dlBar.classList.remove('indeterminate');
+        els.dlBar.style.width = '100%';
+        els.dlPct.textContent = '100%';
+        els.dlBytes.textContent = `${formatMB(buffer.byteLength)} / ${formatMB(buffer.byteLength)}`;
+        els.dlStatus.textContent = 'Recent സ്റ്റോറേജിൽ സേവ് ചെയ്യുന്നു...';
+
+        const normName = await saveModelBufferToDB(item.name, buffer);
+
+        els.dlStatus.textContent = '3D വ്യൂവറിൽ തുറക്കുന്നു...';
+        redirectToViewer(normName);
+      } catch (err) {
+        els.dlOverlay.style.display = 'none';
+        if (err && err.name === 'AbortError') {
+          setStatus('ഡൗൺലോഡ് റദ്ദാക്കി.');
+        } else {
+          setStatus('ഡൗൺലോഡ് പിശക്: ' + (err ? err.message : err), 'err');
+        }
+      } finally {
+        activeAbort = null;
+      }
+    }
+
+    // ── Events ──
+    els.btnUnlock.addEventListener('click', tryUnlock);
+    els.pinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') tryUnlock();
+    });
+    els.btnBack.addEventListener('click', () => {
+      window.location.href = './index.html';
+    });
+    els.btnRefresh.addEventListener('click', loadLibrary);
+    els.searchInput.addEventListener('input', renderTree);
+    els.btnTheme.addEventListener('click', () => {
+      applyTheme(!isDarkMode);
+      localStorage.setItem('vt_viewer_theme', isDarkMode ? 'dark' : 'light');
+    });
+    els.btnDlCancel.addEventListener('click', () => {
+      if (activeAbort) activeAbort.abort();
+    });
+
+    // Init theme from main viewer setting (default black/dark)
+    applyTheme(localStorage.getItem('vt_viewer_theme') !== 'light');
+    setTimeout(() => { try { els.pinInput.focus(); } catch (e) {} }, 120);
+  </script>
+</body>
+</html>
