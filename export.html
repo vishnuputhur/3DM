@@ -1,69 +1,177 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ml">
 <head>
   <meta charset="utf-8">
-  <title>VTS File Extractor (Private)</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VTS Server Admin (Admin Only)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0f172a">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body {
-      background: #0f172a;
+      background: #0b1120;
       color: #f8fafc;
-      padding: 16px;
-      max-width: 540px;
+      padding: 14px;
+      max-width: 600px;
       margin: 0 auto;
-    }
-    .header-card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 12px;
-      padding: 14px 16px;
-      margin-bottom: 14px;
-    }
-    .header-card h1 {
-      font-size: 16px;
-      color: #38bdf8;
-      margin-bottom: 4px;
-    }
-    .header-card p {
-      font-size: 12px;
-      color: #94a3b8;
       line-height: 1.4;
     }
-    .summary-bar {
+    .card {
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+    .header-top {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 10px 14px;
-      margin-bottom: 12px;
-      font-size: 12px;
+      gap: 8px;
+      margin-bottom: 4px;
     }
-    .btn-all {
-      background: #0284c7;
-      color: #fff;
-      border: none;
-      padding: 7px 12px;
-      border-radius: 7px;
+    .header-top h1 {
+      font-size: 16px;
+      color: #38bdf8;
+      font-weight: 800;
+    }
+    .admin-badge {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      padding: 3px 8px;
+      border-radius: 99px;
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+      border: 1px solid #dc2626;
+      white-space: nowrap;
+    }
+    .sub {
       font-size: 11.5px;
-      font-weight: 700;
-      cursor: pointer;
+      color: #94a3b8;
     }
-    .btn-all:disabled { opacity: 0.4; cursor: not-allowed; }
-    .file-card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 12px 14px;
+    h2 {
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #cbd5e1;
       margin-bottom: 10px;
       display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    @media (max-width: 480px) { .grid-2 { grid-template-columns: 1fr; } }
+    label {
+      display: block;
+      font-size: 11px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+      font-weight: 600;
+    }
+    input[type="text"], input[type="password"], select, input[type="file"] {
+      width: 100%;
+      padding: 9px 10px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 12.5px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: #38bdf8; }
+    .new-folder-inp {
+      margin-top: 6px;
+      border-color: #0284c7 !important;
+      display: none;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 10px;
+    }
+    button {
+      padding: 8px 12px;
+      border: none;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; }
+    .btn-upload { background: linear-gradient(135deg, #059669, #047857); color: #fff; }
+    .btn-sec { background: #1e293b; color: #cbd5e1; border: 1px solid #334155; }
+    .btn-rename { background: #1e293b; color: #fbbf24; border: 1px solid #475569; }
+    .btn-danger { background: #7f1d1d; color: #fecaca; border: 1px solid #b91c1c; }
+    .btn-sm { padding: 5px 9px; font-size: 11px; border-radius: 6px; }
+    .status-toast {
+      display: none;
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 12px;
+      margin-bottom: 12px;
+      line-height: 1.4;
+      background: #0f172a;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      word-break: break-word;
+    }
+    .status-toast.ok { background: rgba(5, 150, 105, 0.15); border-color: #10b981; color: #6ee7b7; }
+    .status-toast.err { background: rgba(220, 38, 38, 0.15); border-color: #ef4444; color: #fca5a5; }
+    .storage-bar-bg {
+      width: 100%;
+      height: 7px;
+      background: #1e293b;
+      border-radius: 99px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .storage-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0284c7, #10b981);
+      transition: width 0.25s;
+    }
+    .path-preview {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      background: #0f172a;
+      border: 1px dashed #334155;
+      font-family: monospace;
+      font-size: 11px;
+      color: #38bdf8;
+      word-break: break-all;
+    }
+    .chk-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      margin-top: 8px;
+    }
+    .chk-row input { width: 15px; height: 15px; accent-color: #0284c7; }
+    .file-card {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 10px;
+      padding: 11px 12px;
+      margin-bottom: 9px;
+      display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
     }
     .file-title {
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 700;
       color: #f8fafc;
       word-break: break-all;
@@ -71,80 +179,263 @@
     .file-meta {
       font-size: 11px;
       color: #94a3b8;
+      font-family: monospace;
       margin-top: 2px;
     }
     .btn-row {
       display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .btn-row button { flex: 1; min-width: 82px; }
+    .rename-box {
+      display: none;
+      gap: 6px;
+      align-items: center;
+      padding-top: 6px;
+      border-top: 1px solid #1e293b;
+    }
+    .rename-box.open { display: flex; }
+    .rename-box input { flex: 1; padding: 7px 9px; font-size: 12px; }
+    details.ship-box {
+      border: 1px solid #1e293b;
+      border-radius: 10px;
+      background: #0f172a;
+      margin-bottom: 8px;
+      overflow: hidden;
+    }
+    details.ship-box > summary {
+      padding: 9px 11px;
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 13px;
+      color: #38bdf8;
+      background: #172033;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    details.unit-box {
+      margin: 8px;
+      border: 1px solid #263248;
+      border-radius: 8px;
+      background: #0b1120;
+    }
+    details.unit-box > summary {
+      padding: 7px 10px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12px;
+      color: #fbbf24;
+      background: #131c31;
+      border-radius: 8px;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .srv-file-wrap {
+      padding: 8px 10px;
+      border-top: 1px solid #1e293b;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .srv-file-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
       gap: 8px;
     }
-    .btn {
-      flex: 1;
-      padding: 9px 10px;
-      border: none;
-      border-radius: 7px;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-      text-align: center;
-    }
-    .btn-download {
-      background: #059669;
-      color: #ffffff;
-    }
-    .btn-share {
-      background: #2563eb;
-      color: #ffffff;
-    }
-    .status-toast {
-      display: none;
-      background: #064e3b;
-      border: 1px solid #10b981;
-      color: #ecfdf5;
-      padding: 10px 12px;
-      border-radius: 8px;
-      font-size: 12px;
-      margin-bottom: 12px;
-      line-height: 1.4;
-    }
+    .srv-file-info { min-width: 0; flex: 1; }
+    .srv-actions { display: flex; gap: 5px; flex-shrink: 0; }
     .empty-box {
       text-align: center;
-      padding: 36px 16px;
-      background: #1e293b;
-      border-radius: 12px;
-      border: 1px dashed #475569;
+      padding: 24px 12px;
+      background: #0f172a;
+      border-radius: 10px;
+      border: 1px dashed #334155;
       color: #94a3b8;
-      font-size: 13px;
+      font-size: 12px;
       line-height: 1.5;
     }
+    .muted-note { font-size: 11px; color: #94a3b8; margin-top: 6px; }
   </style>
 </head>
 <body>
 
-  <div class="header-card">
-    <h1>📦 VTS Storage Extractor</h1>
-    <p>Extract saved <b>.vts</b> models from this device's Recent storage to share via WhatsApp or File Manager.</p>
+  <!-- Header -->
+  <div class="card">
+    <div class="header-top">
+      <h1>🔒 VTS Server Admin</h1>
+      <span class="admin-badge">ADMIN ONLY</span>
+    </div>
+    <div class="sub">Stored <b>.vts</b> മോഡലുകൾ Rename ചെയ്യാനും, Ship / Unit ഫോൾഡർ തിരിച്ച് <b>vishnuputhur/server</b>-ലേക്ക് നേരിട്ട് അപ്‌ലോഡ് ചെയ്യാനും.</div>
   </div>
 
   <div id="status-toast" class="status-toast"></div>
 
-  <div class="summary-bar">
-    <span id="summary-text">Scanning local storage...</span>
-    <button id="btn-download-all" class="btn-all" disabled>⬇ Download All</button>
+  <!-- 1. GitHub Server Connection -->
+  <div class="card">
+    <h2>
+      <span>1. GitHub Server Connection</span>
+      <span id="connBadge" style="font-size:10.5px; color:#94a3b8; text-transform:none;">Not Connected</span>
+    </h2>
+    <div class="grid-2">
+      <div>
+        <label for="ghOwner">GitHub Username</label>
+        <input type="text" id="ghOwner" value="vishnuputhur" autocomplete="off">
+      </div>
+      <div>
+        <label for="ghRepo">Repo / Branch</label>
+        <div style="display:flex; gap:6px;">
+          <input type="text" id="ghRepo" value="server" autocomplete="off" style="flex:2;">
+          <input type="text" id="ghBranch" value="main" autocomplete="off" style="flex:1;">
+        </div>
+      </div>
+    </div>
+    <div style="margin-top:8px;">
+      <label for="ghToken">Fine-grained Token (Contents: Read &amp; Write)</label>
+      <input type="password" id="ghToken" placeholder="github_pat_..." autocomplete="off">
+    </div>
+    <div class="row">
+      <button id="btnConnect" class="btn-primary">Connect &amp; Load</button>
+      <button id="btnSync" class="btn-sec">Sync Folders</button>
+      <button id="btnForget" class="btn-sec">Clear Token</button>
+    </div>
+    <div class="muted-note">Token ഈ ഡിവൈസിലെ ബ്രൗസറിൽ (localStorage) മാത്രമേ സേവ് ആകൂ.</div>
   </div>
 
-  <div id="file-list"></div>
+  <!-- 2. Target Folder Selection / Creation -->
+  <div class="card">
+    <h2>2. Target Folder (Select / Add)</h2>
+    <div class="grid-2">
+      <div>
+        <label for="shipSelect">Ship / Vessel Folder</label>
+        <select id="shipSelect"></select>
+        <input type="text" id="shipNewInput" class="new-folder-inp" placeholder="പുതിയ Ship പേര് (ഉദാ: Yard-123)" autocomplete="off">
+      </div>
+      <div>
+        <label for="unitSelect">Unit Folder</label>
+        <select id="unitSelect"></select>
+        <input type="text" id="unitNewInput" class="new-folder-inp" placeholder="പുതിയ Unit പേര് (ഉദാ: Unit-101)" autocomplete="off">
+      </div>
+    </div>
+    <div id="pathPreview" class="path-preview">Target: models / [Ship] / [Unit] / file.vts</div>
+    <label class="chk-row">
+      <input type="checkbox" id="chkOverwrite" checked>
+      ഒരേ പേരിൽ ഫയൽ സെർവറിൽ ഉണ്ടെങ്കിൽ ഓവർറൈറ്റ് ചെയ്യുക
+    </label>
+    <div style="margin-top:10px; padding-top:10px; border-top:1px solid #1f2937;">
+      <label for="deviceVtsInput">അല്ലെങ്കിൽ ഫോണിൽ/PC-യിൽ നിന്ന് നേരിട്ട് .vts അപ്‌ലോഡ് ചെയ്യുക</label>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <input type="file" id="deviceVtsInput" accept=".vts" multiple style="flex:1;">
+        <button id="btnUploadDevice" class="btn-upload" style="white-space:nowrap;">☁️ Upload</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Local Stored Models (IndexedDB) -->
+  <div class="card">
+    <h2>
+      <span>3. Local Stored .vts Models</span>
+      <span id="summary-text" style="font-size:11px; color:#38bdf8; text-transform:none;">Scanning...</span>
+    </h2>
+    <div id="file-list"></div>
+  </div>
+
+  <!-- 4. Server Folders Tree -->
+  <div class="card">
+    <h2>
+      <span>4. Server Folders (vishnuputhur/server)</span>
+      <span id="storageLabel" style="font-size:11px; color:#94a3b8; text-transform:none;">0.00 MB / 1000 MB</span>
+    </h2>
+    <div class="storage-bar-bg"><div id="storageFill" class="storage-bar-fill"></div></div>
+    <div id="serverTree" style="margin-top:12px;">
+      <div class="empty-box">സെർവറിലെ ഫോൾഡറുകൾ കാണാൻ മുകളിൽ Token നൽകി <b>Connect &amp; Load</b> അമർത്തുക.</div>
+    </div>
+  </div>
 
   <script>
     'use strict';
 
     const DB_NAME = 'VTSoft_3DM_Storage';
+    const DB_VERSION = 3;
     const STORE_NAME = 'models';
-    let cachedModels = [];
 
-    function showToast(msg) {
-      const el = document.getElementById('status-toast');
-      el.innerHTML = msg;
-      el.style.display = 'block';
+    const CFG_KEY = 'csl_vts_export_admin_cfg';
+    const CATALOG_PATH = 'catalog.json';
+    const ROOT_PREFIX = 'models';
+    const ADD_NEW_VAL = '__ADD_NEW__';
+
+    let cachedModels = [];
+    let catalog = { updatedAt: '', items: [] };
+    let isConnected = false;
+    let isBusy = false;
+
+    const els = {
+      toast: document.getElementById('status-toast'),
+      connBadge: document.getElementById('connBadge'),
+      owner: document.getElementById('ghOwner'),
+      repo: document.getElementById('ghRepo'),
+      branch: document.getElementById('ghBranch'),
+      token: document.getElementById('ghToken'),
+      btnConnect: document.getElementById('btnConnect'),
+      btnSync: document.getElementById('btnSync'),
+      btnForget: document.getElementById('btnForget'),
+      shipSelect: document.getElementById('shipSelect'),
+      shipNew: document.getElementById('shipNewInput'),
+      unitSelect: document.getElementById('unitSelect'),
+      unitNew: document.getElementById('unitNewInput'),
+      pathPreview: document.getElementById('pathPreview'),
+      overwrite: document.getElementById('chkOverwrite'),
+      deviceInput: document.getElementById('deviceVtsInput'),
+      btnUploadDevice: document.getElementById('btnUploadDevice'),
+      summary: document.getElementById('summary-text'),
+      fileList: document.getElementById('file-list'),
+      storageLabel: document.getElementById('storageLabel'),
+      storageFill: document.getElementById('storageFill'),
+      serverTree: document.getElementById('serverTree')
+    };
+
+    function showToast(msg, kind) {
+      els.toast.textContent = msg;
+      els.toast.className = 'status-toast' + (kind ? ' ' + kind : '');
+      els.toast.style.display = 'block';
+    }
+
+    function setBusy(busy) {
+      isBusy = busy;
+      els.btnConnect.disabled = busy;
+      els.btnSync.disabled = busy;
+      els.btnUploadDevice.disabled = busy;
+      document.querySelectorAll('.js-busy-btn').forEach(b => { b.disabled = busy; });
+    }
+
+    function sanitizeSeg(s) {
+      return String(s || '')
+        .trim()
+        .replace(/[\\/:*?"<>|#%&]+/g, '-')
+        .replace(/\s+/g, '-')
+        .replace(/\.+/g, '.')
+        .replace(/^\.+|\.+$/g, '')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '');
+    }
+
+    function normalizeVtsName(rawName) {
+      const cleaned = sanitizeSeg(rawName).toLowerCase().replace(/\.vts$/i, '');
+      return cleaned ? (cleaned + '.vts') : '';
+    }
+
+    function encodeRepoPath(p) {
+      return String(p || '').split('/').map(seg => encodeURIComponent(seg)).join('/');
+    }
+
+    function formatMB(bytes) {
+      return (Number(bytes || 0) / (1024 * 1024)).toFixed(2) + ' MB';
     }
 
     function getCleanArrayBuffer(rawBuf) {
@@ -156,13 +447,657 @@
       return null;
     }
 
-    function downloadVtsFile(item) {
-      const ab = getCleanArrayBuffer(item.buffer);
-      if (!ab) {
-        alert('File data is empty or corrupted.');
+    function utf8ToBase64(str) {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    function base64ToUtf8(b64) {
+      const bin = atob(b64.replace(/\s+/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes);
+    }
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const s = String(reader.result || '');
+          const idx = s.indexOf(',');
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        reader.onerror = () => reject(reader.error || new Error('Binary read error'));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    // ── Config Storage ──
+    function saveConfig() {
+      const cfg = {
+        owner: els.owner.value.trim() || 'vishnuputhur',
+        repo: els.repo.value.trim() || 'server',
+        branch: els.branch.value.trim() || 'main',
+        token: els.token.value.trim()
+      };
+      localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+      return cfg;
+    }
+
+    function loadSavedConfig() {
+      try {
+        const raw = localStorage.getItem(CFG_KEY);
+        if (!raw) return;
+        const cfg = JSON.parse(raw);
+        if (cfg.owner) els.owner.value = cfg.owner;
+        if (cfg.repo) els.repo.value = cfg.repo;
+        if (cfg.branch) els.branch.value = cfg.branch;
+        if (cfg.token) els.token.value = cfg.token;
+      } catch (e) {}
+    }
+
+    function getCfg() {
+      const cfg = saveConfig();
+      if (!cfg.owner || !cfg.repo || !cfg.token) {
+        throw new Error('GitHub Username, Repo, Fine-grained Token എന്നിവ നൽകുക.');
+      }
+      return cfg;
+    }
+
+    // ── Target Folder Select / Add Logic ──
+    function getSelectedShip() {
+      if (els.shipSelect.value === ADD_NEW_VAL) return sanitizeSeg(els.shipNew.value);
+      return sanitizeSeg(els.shipSelect.value);
+    }
+
+    function getSelectedUnit() {
+      if (els.unitSelect.value === ADD_NEW_VAL) return sanitizeSeg(els.unitNew.value);
+      return sanitizeSeg(els.unitSelect.value);
+    }
+
+    function updatePathPreview() {
+      const s = getSelectedShip() || '[Ship]';
+      const u = getSelectedUnit() || '[Unit]';
+      els.pathPreview.textContent = `Target: ${ROOT_PREFIX}/${s}/${u}/<file>.vts`;
+    }
+
+    function populateShipDropdown(preferShip) {
+      const prev = preferShip || (els.shipSelect.value !== ADD_NEW_VAL ? els.shipSelect.value : '');
+      const ships = [...new Set(catalog.items.map(i => i.ship).filter(Boolean))].sort();
+      els.shipSelect.textContent = '';
+
+      ships.forEach(s => {
+        const opt = document.createElement('option');
+        opt.value = s;
+        opt.textContent = `📁 ${s}`;
+        els.shipSelect.appendChild(opt);
+      });
+
+      const addOpt = document.createElement('option');
+      addOpt.value = ADD_NEW_VAL;
+      addOpt.textContent = '➕ Add New Ship Folder...';
+      els.shipSelect.appendChild(addOpt);
+
+      if (prev && ships.includes(prev)) {
+        els.shipSelect.value = prev;
+      } else if (ships.length > 0 && !preferShip) {
+        els.shipSelect.value = ships[0];
+      } else {
+        els.shipSelect.value = ADD_NEW_VAL;
+      }
+
+      const isNewShip = (els.shipSelect.value === ADD_NEW_VAL);
+      els.shipNew.style.display = isNewShip ? 'block' : 'none';
+      populateUnitDropdown();
+    }
+
+    function populateUnitDropdown(preferUnit) {
+      const prev = preferUnit || (els.unitSelect.value !== ADD_NEW_VAL ? els.unitSelect.value : '');
+      const ship = getSelectedShip();
+      const units = ship
+        ? [...new Set(catalog.items.filter(i => i.ship === ship).map(i => i.unit).filter(Boolean))].sort()
+        : [];
+
+      els.unitSelect.textContent = '';
+      units.forEach(u => {
+        const opt = document.createElement('option');
+        opt.value = u;
+        opt.textContent = `📂 ${u}`;
+        els.unitSelect.appendChild(opt);
+      });
+
+      const addOpt = document.createElement('option');
+      addOpt.value = ADD_NEW_VAL;
+      addOpt.textContent = '➕ Add New Unit Folder...';
+      els.unitSelect.appendChild(addOpt);
+
+      if (prev && units.includes(prev)) {
+        els.unitSelect.value = prev;
+      } else if (units.length > 0 && !preferUnit) {
+        els.unitSelect.value = units[0];
+      } else {
+        els.unitSelect.value = ADD_NEW_VAL;
+      }
+
+      const isNewUnit = (els.unitSelect.value === ADD_NEW_VAL);
+      els.unitNew.style.display = isNewUnit ? 'block' : 'none';
+      updatePathPreview();
+    }
+
+    function selectTargetFolder(shipName, unitName) {
+      populateShipDropdown(shipName);
+      if (unitName) populateUnitDropdown(unitName);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showToast(`Target Folder തിരഞ്ഞെടുത്തു: ${shipName} / ${unitName || ''}`, 'ok');
+    }
+
+    // ── GitHub REST API Helpers ──
+    async function ghFetch(cfg, apiPath, options = {}) {
+      const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}${apiPath}`;
+      const headers = Object.assign({
+        'Authorization': `Bearer ${cfg.token}`,
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      }, options.headers || {});
+      return fetch(url, Object.assign({}, options, { headers, cache: 'no-store' }));
+    }
+
+    async function getFileMeta(cfg, repoPath) {
+      const res = await ghFetch(cfg, `/contents/${encodeRepoPath(repoPath)}?ref=${encodeURIComponent(cfg.branch)}`);
+      if (res.status === 404 || res.status === 409) return null;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || `GitHub Error ${res.status}`);
+      }
+      return res.json();
+    }
+
+    async function putFile(cfg, repoPath, base64Content, message, existingSha) {
+      const body = { message, content: base64Content, branch: cfg.branch };
+      if (existingSha) body.sha = existingSha;
+      const res = await ghFetch(cfg, `/contents/${encodeRepoPath(repoPath)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || `Upload failed (${res.status})`);
+      }
+      return res.json();
+    }
+
+    async function deleteRepoFile(cfg, repoPath, sha, message) {
+      const res = await ghFetch(cfg, `/contents/${encodeRepoPath(repoPath)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, sha, branch: cfg.branch })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || `Delete failed (${res.status})`);
+      }
+      return res.json();
+    }
+
+    // Instant zero-reupload rename on GitHub using Git Tree API
+    async function renameRepoFileInstant(cfg, oldPath, newPath) {
+      const meta = await getFileMeta(cfg, oldPath);
+      if (!meta || !meta.sha) throw new Error('സെർവറിൽ ഫയൽ കണ്ടെത്തിയില്ല.');
+
+      const targetExists = await getFileMeta(cfg, newPath);
+      if (targetExists) throw new Error('ഈ പേരിൽ അതേ ഫോൾഡറിൽ മറ്റൊരു ഫയൽ ഇതിനകം ഉണ്ട്.');
+
+      const refRes = await ghFetch(cfg, `/git/ref/heads/${encodeURIComponent(cfg.branch)}`);
+      if (!refRes.ok) throw new Error('Branch reference വായിക്കാനായില്ല.');
+      const refData = await refRes.json();
+      const headCommitSha = refData.object.sha;
+
+      const commitRes = await ghFetch(cfg, `/git/commits/${headCommitSha}`);
+      if (!commitRes.ok) throw new Error('Commit വായിക്കാനായില്ല.');
+      const commitData = await commitRes.json();
+      const baseTreeSha = commitData.tree.sha;
+
+      const treeRes = await ghFetch(cfg, '/git/trees', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base_tree: baseTreeSha,
+          tree: [
+            { path: newPath, mode: '100644', type: 'blob', sha: meta.sha },
+            { path: oldPath, mode: '100644', type: 'blob', sha: null }
+          ]
+        })
+      });
+      if (!treeRes.ok) {
+        const err = await treeRes.json().catch(() => ({}));
+        throw new Error(err.message || 'Tree update failed');
+      }
+      const treeData = await treeRes.json();
+
+      const newCommitRes = await ghFetch(cfg, '/git/commits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Rename ${oldPath} -> ${newPath}`,
+          tree: treeData.sha,
+          parents: [headCommitSha]
+        })
+      });
+      if (!newCommitRes.ok) throw new Error('Rename commit failed');
+      const newCommitData = await newCommitRes.json();
+
+      const patchRes = await ghFetch(cfg, `/git/refs/heads/${encodeURIComponent(cfg.branch)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sha: newCommitData.sha })
+      });
+      if (!patchRes.ok) throw new Error('Branch update failed');
+    }
+
+    async function saveCatalog(cfg, message) {
+      catalog.updatedAt = new Date().toISOString();
+      catalog.items.sort((a, b) =>
+        a.ship.localeCompare(b.ship) || a.unit.localeCompare(b.unit) || a.name.localeCompare(b.name)
+      );
+      const latest = await getFileMeta(cfg, CATALOG_PATH);
+      const sha = latest ? latest.sha : null;
+      await putFile(cfg, CATALOG_PATH, utf8ToBase64(JSON.stringify(catalog, null, 2)), message, sha);
+    }
+
+    async function connectAndLoad() {
+      let cfg;
+      try { cfg = getCfg(); } catch (e) { showToast(e.message, 'err'); return; }
+
+      setBusy(true);
+      showToast('GitHub സെർവറുമായി കണക്ട് ചെയ്യുന്നു...');
+      try {
+        const meta = await getFileMeta(cfg, CATALOG_PATH);
+        isConnected = true;
+        els.connBadge.textContent = '● Connected';
+        els.connBadge.style.color = '#10b981';
+
+        if (!meta) {
+          catalog = { updatedAt: '', items: [] };
+          populateShipDropdown();
+          renderServerTree();
+          showToast('കണക്ട് ആയി! ഇതുവരെ മോഡലുകൾ ഇല്ല—പുതിയ Ship/Unit പേര് നൽകി ആദ്യ ഫയൽ അപ്‌ലോഡ് ചെയ്യാം.', 'ok');
+          return;
+        }
+
+        const text = meta.content
+          ? base64ToUtf8(meta.content)
+          : await (await ghFetch(cfg, `/contents/${encodeRepoPath(CATALOG_PATH)}?ref=${encodeURIComponent(cfg.branch)}`, {
+              headers: { 'Accept': 'application/vnd.github.raw' }
+            })).text();
+        const parsed = JSON.parse(text);
+        catalog = {
+          updatedAt: parsed.updatedAt || '',
+          items: Array.isArray(parsed.items) ? parsed.items : []
+        };
+        populateShipDropdown();
+        renderServerTree();
+        showToast(`കണക്ട് ആയി: ${catalog.items.length} മോഡലുകൾ സെർവറിൽ ഉണ്ട്.`, 'ok');
+      } catch (err) {
+        isConnected = false;
+        els.connBadge.textContent = 'Disconnected';
+        els.connBadge.style.color = '#ef4444';
+        showToast('കണക്ഷൻ പിശക്: ' + err.message, 'err');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function syncFromGitTree() {
+      let cfg;
+      try { cfg = getCfg(); } catch (e) { showToast(e.message, 'err'); return; }
+
+      setBusy(true);
+      showToast('സെർവറിലെ ഫോൾഡറുകൾ സ്കാൻ ചെയ്യുന്നു...');
+      try {
+        const res = await ghFetch(cfg, `/git/trees/${encodeURIComponent(cfg.branch)}?recursive=1`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.message || `Tree API error (${res.status})`);
+        }
+        const data = await res.json();
+        const prevMap = new Map(catalog.items.map(it => [it.path, it]));
+        const nextItems = [];
+
+        (data.tree || []).forEach(node => {
+          if (node.type !== 'blob') return;
+          if (!node.path.toLowerCase().endsWith('.vts')) return;
+          if (!node.path.startsWith(ROOT_PREFIX + '/')) return;
+
+          const parts = node.path.slice(ROOT_PREFIX.length + 1).split('/');
+          let ship = 'General', unit = 'General', name = parts[parts.length - 1];
+          if (parts.length >= 3) {
+            ship = parts[0];
+            unit = parts.slice(1, parts.length - 1).join('/');
+          } else if (parts.length === 2) {
+            ship = parts[0];
+          }
+          const prev = prevMap.get(node.path);
+          nextItems.push({
+            ship, unit, name,
+            path: node.path,
+            size: Number(node.size || (prev ? prev.size : 0)),
+            updatedAt: prev ? prev.updatedAt : new Date().toISOString()
+          });
+        });
+
+        catalog.items = nextItems;
+        await saveCatalog(cfg, 'Sync catalog.json from folders');
+        isConnected = true;
+        els.connBadge.textContent = '● Connected';
+        els.connBadge.style.color = '#10b981';
+        populateShipDropdown();
+        renderServerTree();
+        showToast(`Sync പൂർത്തിയായി: ${nextItems.length} .vts ഫയലുകൾ കണ്ടെത്തി.`, 'ok');
+      } catch (err) {
+        showToast('Sync പിശക്: ' + err.message, 'err');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function uploadBinaryToServer(fileName, arrayBuffer) {
+      let cfg;
+      try { cfg = getCfg(); } catch (e) { showToast(e.message, 'err'); return false; }
+
+      const ship = getSelectedShip();
+      const unit = getSelectedUnit();
+      const safeName = normalizeVtsName(fileName);
+
+      if (!ship) { showToast('ആദ്യം ഒരു Ship ഫോൾഡർ തിരഞ്ഞെടുക്കുകയോ പുതിയ പേര് നൽകുകയോ ചെയ്യുക.', 'err'); return false; }
+      if (!unit) { showToast('ആദ്യം ഒരു Unit ഫോൾഡർ തിരഞ്ഞെടുക്കുകയോ പുതിയ പേര് നൽകുകയോ ചെയ്യുക.', 'err'); return false; }
+      if (!safeName) { showToast('ശരിയായ .vts ഫയൽ പേര് നൽകുക.', 'err'); return false; }
+      if (!arrayBuffer || arrayBuffer.byteLength < 36) { showToast('ഫയൽ ശൂന്യമാണ് അല്ലെങ്കിൽ കറപ്റ്റാണ്.', 'err'); return false; }
+      if (arrayBuffer.byteLength > 50 * 1024 * 1024) { showToast('ഫയൽ 50 MB-ൽ കൂടുതലാണ്.', 'err'); return false; }
+
+      const repoPath = `${ROOT_PREFIX}/${ship}/${unit}/${safeName}`;
+      setBusy(true);
+      try {
+        showToast(`സെർവർ പരിശോധിക്കുന്നു: ${ship}/${unit}/${safeName}...`);
+        const latestCat = await getFileMeta(cfg, CATALOG_PATH);
+        if (latestCat && latestCat.content) {
+          try {
+            const p = JSON.parse(base64ToUtf8(latestCat.content));
+            if (Array.isArray(p.items)) catalog.items = p.items;
+          } catch (e) {}
+        }
+
+        const existing = await getFileMeta(cfg, repoPath);
+        if (existing && !els.overwrite.checked) {
+          showToast(`"${safeName}" ഇതിനകം ${ship}/${unit}-ൽ ഉണ്ട് (Overwrite ഓഫ് ആണ്).`, 'err');
+          return false;
+        }
+
+        showToast(`അപ്‌ലോഡ് ചെയ്യുന്നു: ${ship}/${unit}/${safeName} (${formatMB(arrayBuffer.byteLength)})...`);
+        const b64 = await blobToBase64(new Blob([arrayBuffer]));
+        await putFile(cfg, repoPath, b64, `Upload ${ship}/${unit}/${safeName}`, existing ? existing.sha : null);
+
+        const entry = {
+          ship, unit, name: safeName, path: repoPath,
+          size: arrayBuffer.byteLength,
+          updatedAt: new Date().toISOString()
+        };
+        const idx = catalog.items.findIndex(it => it.path === repoPath);
+        if (idx >= 0) catalog.items[idx] = entry;
+        else catalog.items.push(entry);
+
+        showToast('catalog.json അപ്‌ഡേറ്റ് ചെയ്യുന്നു...');
+        await saveCatalog(cfg, `Update catalog (${ship}/${unit}/${safeName})`);
+
+        isConnected = true;
+        els.connBadge.textContent = '● Connected';
+        els.connBadge.style.color = '#10b981';
+        populateShipDropdown(ship);
+        populateUnitDropdown(unit);
+        renderServerTree();
+        showToast(`✅ അപ്‌ലോഡ് പൂർത്തിയായി: ${ship} / ${unit} / ${safeName}`, 'ok');
+        return true;
+      } catch (err) {
+        showToast('അപ്‌ലോഡ് പിശക്: ' + err.message, 'err');
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function handleDeviceUpload() {
+      const files = Array.from(els.deviceInput.files || []);
+      if (files.length === 0) { showToast('അപ്‌ലോഡ് ചെയ്യാൻ .vts ഫയൽ തിരഞ്ഞെടുക്കുക.', 'err'); return; }
+
+      const bad = files.find(f => !f.name.toLowerCase().endsWith('.vts'));
+      if (bad) { showToast(`"${bad.name}" ഒരു .vts ഫയൽ അല്ല.`, 'err'); return; }
+
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const ab = await f.arrayBuffer();
+        const ok = await uploadBinaryToServer(f.name, ab);
+        if (!ok) break;
+      }
+      els.deviceInput.value = '';
+    }
+
+    async function handleServerRename(item, newRawName) {
+      let cfg;
+      try { cfg = getCfg(); } catch (e) { showToast(e.message, 'err'); return; }
+
+      const newName = normalizeVtsName(newRawName);
+      if (!newName) { showToast('പുതിയ ഫയൽ പേര് നൽകുക.', 'err'); return; }
+      if (newName === item.name) return;
+
+      const newPath = `${ROOT_PREFIX}/${item.ship}/${item.unit}/${newName}`;
+      setBusy(true);
+      showToast(`സെർവറിൽ Rename ചെയ്യുന്നു: ${item.name} → ${newName}...`);
+      try {
+        await renameRepoFileInstant(cfg, item.path, newPath);
+        item.name = newName;
+        item.path = newPath;
+        item.updatedAt = new Date().toISOString();
+        await saveCatalog(cfg, `Rename ${newName}`);
+        renderServerTree();
+        showToast(`✅ Rename പൂർത്തിയായി: ${newName}`, 'ok');
+      } catch (err) {
+        showToast('Rename പിശക്: ' + err.message, 'err');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function handleServerDelete(item) {
+      let cfg;
+      try { cfg = getCfg(); } catch (e) { showToast(e.message, 'err'); return; }
+
+      setBusy(true);
+      showToast(`ഡിലീറ്റ് ചെയ്യുന്നു: ${item.path}...`);
+      try {
+        const meta = await getFileMeta(cfg, item.path);
+        if (meta && meta.sha) {
+          await deleteRepoFile(cfg, item.path, meta.sha, `Delete ${item.path}`);
+        }
+        catalog.items = catalog.items.filter(it => it.path !== item.path);
+        await saveCatalog(cfg, `Remove ${item.name}`);
+        populateShipDropdown();
+        renderServerTree();
+        showToast(`🗑 ഡിലീറ്റ് ചെയ്തു: ${item.name}`, 'ok');
+      } catch (err) {
+        showToast('ഡിലീറ്റ് പിശക്: ' + err.message, 'err');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function renderServerTree() {
+      const totalBytes = catalog.items.reduce((sum, it) => sum + Number(it.size || 0), 0);
+      const totalMB = totalBytes / (1024 * 1024);
+      els.storageLabel.textContent = `${totalMB.toFixed(2)} MB / 1000 MB`;
+      els.storageFill.style.width = `${Math.min(100, (totalMB / 1000) * 100).toFixed(1)}%`;
+
+      els.serverTree.textContent = '';
+      if (catalog.items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-box';
+        empty.textContent = isConnected
+          ? 'സെർവറിൽ ഇതുവരെ .vts മോഡലുകൾ ഒന്നും അപ്‌ലോഡ് ചെയ്തിട്ടില്ല.'
+          : 'സെർവറിലെ ഫോൾഡറുകൾ കാണാൻ മുകളിൽ Token നൽകി Connect & Load അമർത്തുക.';
+        els.serverTree.appendChild(empty);
         return;
       }
-      const fileName = item.name.endsWith('.vts') ? item.name : (item.name + '.vts');
+
+      const shipMap = new Map();
+      catalog.items.forEach(it => {
+        if (!shipMap.has(it.ship)) shipMap.set(it.ship, new Map());
+        const uMap = shipMap.get(it.ship);
+        if (!uMap.has(it.unit)) uMap.set(it.unit, []);
+        uMap.get(it.unit).push(it);
+      });
+
+      [...shipMap.keys()].sort().forEach(shipName => {
+        const uMap = shipMap.get(shipName);
+        let shipBytes = 0, shipCount = 0;
+        uMap.forEach(list => list.forEach(f => { shipBytes += Number(f.size || 0); shipCount++; }));
+
+        const shipDet = document.createElement('details');
+        shipDet.className = 'ship-box';
+        shipDet.open = true;
+
+        const shipSum = document.createElement('summary');
+        const shipTitle = document.createElement('span');
+        shipTitle.textContent = `📁 ${shipName}`;
+        const shipMeta = document.createElement('span');
+        shipMeta.style.cssText = 'font-size:10.5px; color:#94a3b8; font-family:monospace;';
+        shipMeta.textContent = `${shipCount} files • ${formatMB(shipBytes)}`;
+        shipSum.append(shipTitle, shipMeta);
+        shipDet.appendChild(shipSum);
+
+        [...uMap.keys()].sort().forEach(unitName => {
+          const files = uMap.get(unitName);
+          const unitDet = document.createElement('details');
+          unitDet.className = 'unit-box';
+          unitDet.open = true;
+
+          const unitSum = document.createElement('summary');
+          const uTitle = document.createElement('span');
+          uTitle.textContent = `📂 ${unitName} (${files.length})`;
+
+          const useBtn = document.createElement('button');
+          useBtn.type = 'button';
+          useBtn.className = 'btn-sec btn-sm';
+          useBtn.textContent = 'Select';
+          useBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            selectTargetFolder(shipName, unitName);
+          });
+
+          unitSum.append(uTitle, useBtn);
+          unitDet.appendChild(unitSum);
+
+          files.forEach(it => {
+            const wrap = document.createElement('div');
+            wrap.className = 'srv-file-wrap';
+
+            const row = document.createElement('div');
+            row.className = 'srv-file-row';
+
+            const info = document.createElement('div');
+            info.className = 'srv-file-info';
+            const nm = document.createElement('div');
+            nm.className = 'file-title';
+            nm.style.fontSize = '12px';
+            nm.textContent = it.name;
+            const mt = document.createElement('div');
+            mt.className = 'file-meta';
+            const dt = it.updatedAt ? new Date(it.updatedAt).toLocaleDateString() : '';
+            mt.textContent = `${formatMB(it.size)}${dt ? ' • ' + dt : ''}`;
+            info.append(nm, mt);
+
+            const acts = document.createElement('div');
+            acts.className = 'srv-actions';
+
+            const renBtn = document.createElement('button');
+            renBtn.type = 'button';
+            renBtn.className = 'btn-rename btn-sm js-busy-btn';
+            renBtn.textContent = '✏️';
+            renBtn.title = 'Rename on Server';
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger btn-sm js-busy-btn';
+            delBtn.textContent = 'Delete';
+            let armDel = false;
+            delBtn.addEventListener('click', () => {
+              if (!armDel) {
+                armDel = true;
+                delBtn.textContent = 'Sure?';
+                setTimeout(() => { armDel = false; delBtn.textContent = 'Delete'; }, 3000);
+                return;
+              }
+              handleServerDelete(it);
+            });
+
+            acts.append(renBtn, delBtn);
+            row.append(info, acts);
+
+            // Inline Rename Row for Server File
+            const renBox = document.createElement('div');
+            renBox.className = 'rename-box';
+            const renInp = document.createElement('input');
+            renInp.type = 'text';
+            renInp.value = it.name.replace(/\.vts$/i, '');
+            const renSave = document.createElement('button');
+            renSave.type = 'button';
+            renSave.className = 'btn-primary btn-sm js-busy-btn';
+            renSave.textContent = 'Save';
+            const renCancel = document.createElement('button');
+            renCancel.type = 'button';
+            renCancel.className = 'btn-sec btn-sm';
+            renCancel.textContent = '✕';
+
+            renBtn.addEventListener('click', () => {
+              renBox.classList.toggle('open');
+              if (renBox.classList.contains('open')) renInp.focus();
+            });
+            renCancel.addEventListener('click', () => renBox.classList.remove('open'));
+            renSave.addEventListener('click', () => handleServerRename(it, renInp.value));
+
+            renBox.append(renInp, renSave, renCancel);
+            wrap.append(row, renBox);
+            unitDet.appendChild(wrap);
+          });
+
+          shipDet.appendChild(unitDet);
+        });
+
+        els.serverTree.appendChild(shipDet);
+      });
+    }
+
+    // ── Local IndexedDB Storage (Download + Rename + Direct Upload) ──
+    function openLocalDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (e) => {
+          const d = e.target.result;
+          if (!d.objectStoreNames.contains(STORE_NAME)) {
+            const st = d.createObjectStore(STORE_NAME, { keyPath: 'name' });
+            st.createIndex('timestamp', 'timestamp', { unique: false });
+          }
+        };
+        req.onsuccess = (e) => resolve(e.target.result);
+        req.onerror = (e) => reject(e.target.error || new Error('IndexedDB error'));
+      });
+    }
+
+    function downloadVtsFile(item) {
+      const ab = getCleanArrayBuffer(item.buffer);
+      if (!ab) { showToast('ഫയൽ ഡാറ്റ ശൂന്യമാണ്.', 'err'); return; }
+      const fileName = normalizeVtsName(item.name) || 'model.vts';
       const blob = new Blob([ab], { type: 'application/octet-stream' });
       const url = URL.createObjectURL(blob);
 
@@ -172,113 +1107,188 @@
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showToast(`✅ <b>${fileName}</b> saved to your <b>Downloads</b> folder.<br>Open <b>WhatsApp → Attach (📎) → Document</b> to send it.`);
+      showToast(`⬇ ${fileName} Downloads ഫോൾഡറിലേക്ക് സേവ് ചെയ്തു.`, 'ok');
     }
 
-    async function shareVtsFile(item) {
-      const ab = getCleanArrayBuffer(item.buffer);
-      if (!ab) {
-        alert('File data is empty.');
-        return;
+    async function renameLocalModel(item, newRawName) {
+      const newName = normalizeVtsName(newRawName);
+      if (!newName) { showToast('പുതിയ പേര് നൽകുക.', 'err'); return; }
+      if (newName === item.name) return;
+
+      let d = null;
+      try {
+        d = await openLocalDB();
+        await new Promise((resolve, reject) => {
+          const tx = d.transaction([STORE_NAME], 'readwrite');
+          const st = tx.objectStore(STORE_NAME);
+          const getOld = st.get(item.name);
+          getOld.onsuccess = () => {
+            const rec = getOld.result;
+            if (!rec) { reject(new Error('ഫയൽ കണ്ടെത്തിയില്ല.')); return; }
+            const checkNew = st.get(newName);
+            checkNew.onsuccess = () => {
+              if (checkNew.result) {
+                reject(new Error(`"${newName}" എന്ന പേരിൽ ഫയൽ ഇതിനകം സ്റ്റോറേജിൽ ഉണ്ട്.`));
+                return;
+              }
+              st.delete(item.name);
+              st.put({
+                name: newName,
+                buffer: rec.buffer,
+                size: rec.size,
+                timestamp: Date.now()
+              });
+            };
+          };
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('Rename failed'));
+        });
+        showToast(`✅ Rename ചെയ്തു: ${newName}`, 'ok');
+        loadStoredModels();
+      } catch (err) {
+        showToast('Rename പിശക്: ' + err.message, 'err');
+      } finally {
+        if (d) d.close();
       }
-      const fileName = item.name.endsWith('.vts') ? item.name : (item.name + '.vts');
-      const fileObj = new File([ab], fileName, { type: 'application/octet-stream' });
+    }
 
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [fileObj] })) {
-        try {
-          await navigator.share({
-            files: [fileObj],
-            title: fileName
-          });
+    async function loadStoredModels() {
+      let d = null;
+      try {
+        d = await openLocalDB();
+        if (!d.objectStoreNames.contains(STORE_NAME)) {
+          els.summary.textContent = '0 files';
+          els.fileList.innerHTML = '<div class="empty-box">ഈ ഡിവൈസിൽ സേവ് ചെയ്ത .vts മോഡലുകൾ ഇല്ല.</div>';
           return;
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
         }
+
+        const records = await new Promise((resolve, reject) => {
+          const tx = d.transaction([STORE_NAME], 'readonly');
+          const req = tx.objectStore(STORE_NAME).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => reject(req.error);
+        });
+
+        cachedModels = records.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        els.summary.textContent = `${cachedModels.length} file(s)`;
+        els.fileList.textContent = '';
+
+        if (cachedModels.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty-box';
+          empty.textContent = 'ഈ ഡിവൈസിൽ സേവ് ചെയ്ത .vts മോഡലുകൾ ഇല്ല. മെയിൻ ആപ്പിൽ ഒരു മോഡൽ തുറന്നാൽ ഇവിടെ കാണാം.';
+          els.fileList.appendChild(empty);
+          return;
+        }
+
+        cachedModels.forEach(item => {
+          const ab = getCleanArrayBuffer(item.buffer);
+          const sizeMb = ab ? formatMB(ab.byteLength) : (item.size || '');
+          const dateStr = item.timestamp
+            ? new Date(item.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })
+            : '';
+
+          const card = document.createElement('div');
+          card.className = 'file-card';
+
+          const top = document.createElement('div');
+          const title = document.createElement('div');
+          title.className = 'file-title';
+          title.textContent = item.name;
+          const meta = document.createElement('div');
+          meta.className = 'file-meta';
+          meta.textContent = `${sizeMb}${dateStr ? ' • ' + dateStr : ''}`;
+          top.append(title, meta);
+
+          const btnRow = document.createElement('div');
+          btnRow.className = 'btn-row';
+
+          const btnUp = document.createElement('button');
+          btnUp.type = 'button';
+          btnUp.className = 'btn-upload js-busy-btn';
+          btnUp.textContent = '☁️ Upload';
+          btnUp.addEventListener('click', () => uploadBinaryToServer(item.name, ab));
+
+          const btnRen = document.createElement('button');
+          btnRen.type = 'button';
+          btnRen.className = 'btn-rename';
+          btnRen.textContent = '✏️ Rename';
+
+          const btnDl = document.createElement('button');
+          btnDl.type = 'button';
+          btnDl.className = 'btn-sec';
+          btnDl.textContent = '⬇ Save';
+          btnDl.addEventListener('click', () => downloadVtsFile(item));
+
+          btnRow.append(btnUp, btnRen, btnDl);
+
+          // Inline Rename Row for Local Model
+          const renBox = document.createElement('div');
+          renBox.className = 'rename-box';
+          const renInp = document.createElement('input');
+          renInp.type = 'text';
+          renInp.value = item.name.replace(/\.vts$/i, '');
+          const renSave = document.createElement('button');
+          renSave.type = 'button';
+          renSave.className = 'btn-primary btn-sm';
+          renSave.textContent = 'Save';
+          const renCancel = document.createElement('button');
+          renCancel.type = 'button';
+          renCancel.className = 'btn-sec btn-sm';
+          renCancel.textContent = '✕';
+
+          btnRen.addEventListener('click', () => {
+            renBox.classList.toggle('open');
+            if (renBox.classList.contains('open')) renInp.focus();
+          });
+          renCancel.addEventListener('click', () => renBox.classList.remove('open'));
+          renSave.addEventListener('click', () => renameLocalModel(item, renInp.value));
+
+          renBox.append(renInp, renSave, renCancel);
+          card.append(top, btnRow, renBox);
+          els.fileList.appendChild(card);
+        });
+      } catch (err) {
+        els.summary.textContent = 'Error';
+        els.fileList.innerHTML = '<div class="empty-box">ബ്രൗസർ സ്റ്റോറേജ് വായിക്കാനായില്ല.</div>';
+      } finally {
+        if (d) d.close();
       }
-
-      // Fallback if mobile browser restricts .vts in Web Share API
-      downloadVtsFile(item);
     }
 
-    function loadStoredModels() {
-      const listEl = document.getElementById('file-list');
-      const summaryEl = document.getElementById('summary-text');
-      const btnAll = document.getElementById('btn-download-all');
+    // ── Events ──
+    els.shipSelect.addEventListener('change', () => {
+      els.shipNew.style.display = (els.shipSelect.value === ADD_NEW_VAL) ? 'block' : 'none';
+      if (els.shipSelect.value === ADD_NEW_VAL) els.shipNew.focus();
+      populateUnitDropdown();
+    });
+    els.unitSelect.addEventListener('change', () => {
+      els.unitNew.style.display = (els.unitSelect.value === ADD_NEW_VAL) ? 'block' : 'none';
+      if (els.unitSelect.value === ADD_NEW_VAL) els.unitNew.focus();
+      updatePathPreview();
+    });
+    els.shipNew.addEventListener('input', updatePathPreview);
+    els.unitNew.addEventListener('input', updatePathPreview);
 
-      const req = indexedDB.open(DB_NAME);
-
-      req.onupgradeneeded = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME, { keyPath: 'name' });
-        }
-      };
-
-      req.onsuccess = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          summaryEl.innerText = '0 files found';
-          listEl.innerHTML = '<div class="empty-box">No saved .vts models found on this browser/device.</div>';
-          return;
-        }
-
-        const tx = db.transaction([STORE_NAME], 'readonly');
-        const getAllReq = tx.objectStore(STORE_NAME).getAll();
-
-        getAllReq.onsuccess = () => {
-          cachedModels = (getAllReq.result || []).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-          summaryEl.innerText = `${cachedModels.length} .vts file(s) stored`;
-
-          if (cachedModels.length === 0) {
-            listEl.innerHTML = '<div class="empty-box">No saved .vts models found.<br>Open a model in the main app first so it saves to Recent.</div>';
-            return;
-          }
-
-          btnAll.disabled = false;
-          listEl.innerHTML = '';
-
-          cachedModels.forEach((item) => {
-            const ab = getCleanArrayBuffer(item.buffer);
-            const sizeMb = ab ? (ab.byteLength / (1024 * 1024)).toFixed(2) + ' MB' : (item.size || '');
-            const dateStr = item.timestamp
-              ? new Date(item.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })
-              : '';
-
-            const card = document.createElement('div');
-            card.className = 'file-card';
-            card.innerHTML = `
-              <div>
-                <div class="file-title">${item.name}</div>
-                <div class="file-meta">${sizeMb} • ${dateStr}</div>
-              </div>
-              <div class="btn-row">
-                <button class="btn btn-download">⬇ Download .vts</button>
-                <button class="btn btn-share">📤 Share / WhatsApp</button>
-              </div>
-            `;
-
-            card.querySelector('.btn-download').addEventListener('click', () => downloadVtsFile(item));
-            card.querySelector('.btn-share').addEventListener('click', () => shareVtsFile(item));
-            listEl.appendChild(card);
-          });
-        };
-      };
-
-      req.onerror = () => {
-        summaryEl.innerText = 'Storage access error';
-        listEl.innerHTML = '<div class="empty-box">Unable to read browser storage.</div>';
-      };
-    }
-
-    document.getElementById('btn-download-all').addEventListener('click', () => {
-      cachedModels.forEach((item, idx) => {
-        setTimeout(() => downloadVtsFile(item), idx * 400);
-      });
+    els.btnConnect.addEventListener('click', connectAndLoad);
+    els.btnSync.addEventListener('click', syncFromGitTree);
+    els.btnUploadDevice.addEventListener('click', handleDeviceUpload);
+    els.btnForget.addEventListener('click', () => {
+      localStorage.removeItem(CFG_KEY);
+      els.token.value = '';
+      isConnected = false;
+      els.connBadge.textContent = 'Disconnected';
+      els.connBadge.style.color = '#94a3b8';
+      showToast('സേവ് ചെയ്ത Token മായ്ച്ചു.', 'ok');
     });
 
-    window.addEventListener('DOMContentLoaded', loadStoredModels);
+    window.addEventListener('DOMContentLoaded', () => {
+      loadSavedConfig();
+      populateShipDropdown();
+      loadStoredModels();
+      if (els.token.value.trim()) connectAndLoad();
+    });
   </script>
 </body>
 </html>
