@@ -1,4 +1,6 @@
-const CACHE_VERSION = 'v4.1.0';
+'use strict';
+
+const CACHE_VERSION = 'v4.2.1';
 const CACHE_NAME = `csl-3dviewer-${CACHE_VERSION}`;
 
 const ASSETS_TO_CACHE = [
@@ -56,13 +58,22 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// 3. പക്കാ ഓഫ്‌ലൈൻ Fetch സ്ട്രാറ്റജി (Cache-First)
+// 3. പക്കാ ഓഫ്‌ലൈൻ Fetch സ്ട്രാറ്റജി (Cache-First + Live Server Bypass)
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
   if (!event.request.url.startsWith('http')) return;
 
-  // export.html നേരിട്ട് നെറ്റിൽ നിന്ന് തുറക്കാൻ അനുവദിക്കുന്നു
   const reqUrl = new URL(event.request.url);
-  if (reqUrl.pathname.endsWith('export.html') || reqUrl.pathname.endsWith('export-vts.html')) {
+
+  // about.html, export.html, GitHub സെർവർ / മറ്റ് external ലിങ്കുകൾ നേരിട്ട് നെറ്റിൽ നിന്ന് തുറക്കാൻ
+  if (
+    reqUrl.origin !== self.location.origin ||
+    reqUrl.pathname.endsWith('export.html') ||
+    reqUrl.pathname.endsWith('export-vts.html') ||
+    reqUrl.pathname.endsWith('about.html') ||
+    reqUrl.hostname.includes('githubusercontent.com') ||
+    reqUrl.hostname.includes('api.github.com')
+  ) {
     return;
   }
 
