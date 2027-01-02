@@ -55,7 +55,7 @@
       }
     }
 
-    /* Always-visible GO TO FORM / SEND TO FORM button below ISO */
+    /* Always-visible GO TO FORM / SEND TO FORM button inside drawer */
     #btn-forming-iso {
       display: inline-flex !important;
       align-items: center;
@@ -85,7 +85,7 @@
     #cog-prompt-banner {
       display: none;
       position: fixed;
-      top: 108px;
+      top: 48px;
       left: 50%;
       transform: translateX(-50%);
       width: calc(100vw - 24px);
@@ -94,7 +94,7 @@
       color: #f8fafc;
       border: 1.5px solid #0284c7;
       border-radius: 10px;
-      padding: 10px 12px;
+      padding: 9px 11px;
       z-index: 9500;
       box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
       backdrop-filter: blur(10px);
@@ -141,54 +141,12 @@
       cursor: pointer;
     }
 
-    /* Inspect Smart Search Box */
-    .inspect-search-wrap {
-      position: relative;
-      margin-bottom: 8px;
-    }
-    .inspect-search-row {
-      display: flex;
-      gap: 5px;
-    }
-    #inspect-search-input {
-      flex: 1;
-      padding: 6px 9px;
-      font-size: 11.5px;
-      border-radius: 6px;
-      border: 1px solid #94a3b8;
-      background: #ffffff;
-      color: #0f172a;
-      outline: none;
-    }
-    body.dark-mode #inspect-search-input {
-      background: #0f172a;
-      color: #f8fafc;
-      border-color: #334155;
-    }
-    #inspect-search-results {
-      display: none;
-      position: absolute;
-      bottom: 100%;
-      left: 0;
-      right: 0;
-      max-height: 205px;
-      overflow-y: auto;
-      background: #ffffff;
-      border: 1px solid #0284c7;
-      border-radius: 8px;
-      box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.25);
-      z-index: 9600;
-      margin-bottom: 4px;
-    }
-    body.dark-mode #inspect-search-results {
-      background: #0f172a;
-      color: #f8fafc;
-    }
+    /* Search Result Rows inside Top Popup */
     .search-res-item {
       padding: 7px 10px;
       border-bottom: 1px solid #e2e8f0;
       cursor: pointer;
-      font-size: 11px;
+      font-size: 11.5px;
     }
     body.dark-mode .search-res-item {
       border-bottom-color: #1e293b;
@@ -209,25 +167,11 @@
       color: #38bdf8;
     }
     .search-res-sub {
-      font-size: 9.5px;
+      font-size: 10px;
       color: #64748b;
     }
 
     /* Single-Line Compact L x B x T Row in Inspect Panel */
-    .lbt-compact-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      background: #f8fafc;
-      padding: 6px 9px;
-      border-radius: 6px;
-      border: 1px solid #cbd5e1;
-      margin-bottom: 8px;
-    }
-    body.dark-mode .lbt-compact-row {
-      background: #0f172a;
-      border-color: #334155;
-    }
     .lbt-compact-label {
       font-size: 11px;
       font-weight: 700;
@@ -242,8 +186,6 @@
       font-weight: 800;
     }
     #part-lbt-val {
-      font-size: 12px;
-      font-weight: 800;
       color: #0284c7;
       font-family: monospace;
     }
@@ -334,7 +276,7 @@
     <canvas id="loupe-canvas" width="140" height="140"></canvas>
   </div>
 
-  <!-- HEADER -->
+  <!-- COMPACT HEADER -->
   <header class="hud-glass">
     <div class="brand-wrap">
       <img src="logo.png" alt="Logo" class="brand-logo-img" onerror="this.style.display='none'">
@@ -343,8 +285,10 @@
           <span class="app-name">CSL 3D Model Viewer</span>
           <span id="app-pro-tag" class="pro-badge">PRO</span>
         </div>
-        <span class="csl-subtext">Cochin Shipyard Limited</span>
-        <div id="active-file-display" class="file-name">no file loaded</div>
+        <div style="display:flex; align-items:center; gap:6px; overflow:hidden;">
+          <span class="csl-subtext">CSL</span>
+          <div id="active-file-display" class="file-name">no file loaded</div>
+        </div>
       </div>
     </div>
     <div class="actions-wrap">
@@ -356,12 +300,12 @@
       </div>
 
       <button id="btn-show-recent" class="btn-action" title="Recent Models">
-        <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+        <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
         <span>Recent</span>
       </button>
 
       <label id="btn-open-label" class="btn-action btn-open">
-        <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+        <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
         <span id="open-label-text">Open</span>
         <input type="file" id="file-input" style="display:none;">
       </label>
@@ -407,7 +351,7 @@
     </div>
   </div>
 
-  <!-- MODE TOOLBAR -->
+  <!-- BOTTOM MODE TOOLBAR -->
   <div class="mode-bar hud-glass">
     <button id="mode-view" class="mode-btn active-view">View</button>
     <button id="mode-coords" class="mode-btn">Coords</button>
@@ -418,16 +362,18 @@
     <button id="mode-inspect" class="mode-btn">Inspect</button>
   </div>
 
-  <!-- ORTHOGRAPHIC & ISO VIEW BUTTONS -->
-  <div class="views-bar">
-    <button id="btn-freeze-orbit" class="view-btn btn-freeze" title="Switch Orbit / Pivot / Look">ORBIT</button>
-    <button id="btn-toggle-xray" class="view-btn btn-xray" title="Cycle Mode: Normal / X-Ray / Shell / Structure">MODE</button>
-    <button id="btn-view-z" class="view-btn" title="Plan View (XY Plane)">Z</button>
-    <button id="btn-view-y" class="view-btn" title="Side Elevation (XZ Plane)">Y</button>
-    <button id="btn-view-x" class="view-btn" title="Section / Transverse (YZ Plane)">X</button>
-    <button id="btn-view-iso" class="view-btn iso">ISO</button>
-    <!-- ALWAYS VISIBLE GO TO FORM / SEND TO FORM BUTTON -->
-    <button id="btn-forming-iso" class="view-btn" title="Open Forming Studio">GO TO FORM</button>
+  <!-- RIGHT-SIDE SLIDE-OUT VIEWS DRAWER -->
+  <div id="views-drawer" class="views-drawer">
+    <button type="button" id="btn-views-drawer-toggle" class="views-drawer-handle" title="View Controls">◀</button>
+    <div class="views-bar">
+      <button id="btn-freeze-orbit" class="view-btn btn-freeze" title="Switch Orbit / Pivot / Look">ORBIT</button>
+      <button id="btn-toggle-xray" class="view-btn btn-xray" title="Cycle Mode: Normal / X-Ray / Shell / Structure">MODE</button>
+      <button id="btn-view-z" class="view-btn" title="Plan View (XY Plane)">Z</button>
+      <button id="btn-view-y" class="view-btn" title="Side Elevation (XZ Plane)">Y</button>
+      <button id="btn-view-x" class="view-btn" title="Section / Transverse (YZ Plane)">X</button>
+      <button id="btn-view-iso" class="view-btn iso">ISO</button>
+      <button id="btn-forming-iso" class="view-btn" title="Open Forming Studio">GO TO FORM</button>
+    </div>
   </div>
 
   <!-- COORDS PANEL -->
@@ -462,7 +408,7 @@
       <div class="stat-card"><div class="stat-label">&Delta;Y</div><div id="val-dy" class="stat-val">0.0</div></div>
       <div class="stat-card"><div class="stat-label">&Delta;Z</div><div id="val-dz" class="stat-val">0.0</div></div>
     </div>
-    <div style="display:flex; justify-content:space-between; margin-top:8px; font-size:10px; font-family:monospace; color:#0284c7; background:#f8fafc; padding:4px 8px; border-radius:4px; border:1px solid #cbd5e1;">
+    <div style="display:flex; justify-content:space-between; margin-top:5px; font-size:10px; font-family:monospace; color:#0284c7; background:#f8fafc; padding:3px 7px; border-radius:4px; border:1px solid #cbd5e1;">
       <span id="p1-coords-display">P1: [---, ---, ---]</span>
       <span id="p2-coords-display">P2: [---, ---, ---]</span>
     </div>
@@ -477,14 +423,14 @@
       </div>
       <button id="btn-clear-girth" style="background:none; border:none; color:#ef4444; font-size:11px; cursor:pointer; text-decoration:underline;">Clear Path</button>
     </div>
-    <div style="display:flex; align-items:center; justify-content:space-around; background:#f8fafc; padding:10px; border-radius:6px; border:1px solid #cbd5e1;">
+    <div style="display:flex; align-items:center; justify-content:space-around; background:#f8fafc; padding:7px; border-radius:6px; border:1px solid #cbd5e1;">
       <div style="text-align:center;">
         <div style="font-size:9px; color:#64748b; font-family:monospace; font-weight:700;">SURFACE GIRTH (ARC)</div>
-        <div id="val-girth-arc" style="font-size:17px; font-weight:800; color:#d97706; font-family:monospace;">0.0 mm</div>
+        <div id="val-girth-arc" style="font-size:16px; font-weight:900; color:#d97706; font-family:monospace;">0.0 mm</div>
       </div>
       <div style="text-align:center; border-left:1px solid #cbd5e1; padding-left:14px;">
         <div style="font-size:9px; color:#64748b; font-family:monospace; font-weight:700;">STRAIGHT CHORD</div>
-        <div id="val-girth-chord" style="font-size:13px; font-weight:700; color:#334155; font-family:monospace;">0.0 mm</div>
+        <div id="val-girth-chord" style="font-size:13px; font-weight:900; color:#334155; font-family:monospace;">0.0 mm</div>
       </div>
     </div>
   </div>
@@ -498,9 +444,9 @@
       </div>
       <button id="btn-clear-angle" style="background:none; border:none; color:#ef4444; font-size:11px; cursor:pointer; text-decoration:underline;">Reset</button>
     </div>
-    <div style="display:flex; align-items:center; justify-content:center; gap:14px; background:#f8fafc; padding:8px; border-radius:6px; border:1px solid #cbd5e1;">
+    <div style="display:flex; align-items:center; justify-content:center; gap:14px; background:#f8fafc; padding:6px; border-radius:6px; border:1px solid #cbd5e1;">
       <div style="font-size:11px; color:#64748b; font-family:monospace; font-weight:700;">INCLUDED ANGLE:</div>
-      <div id="val-angle-deg" style="font-size:17px; font-weight:800; color:#7c3aed; font-family:monospace;">0.00&deg;</div>
+      <div id="val-angle-deg" style="font-size:16px; font-weight:900; color:#7c3aed; font-family:monospace;">0.00&deg;</div>
     </div>
   </div>
 
@@ -513,7 +459,7 @@
       </div>
       <button id="btn-reset-cut" style="background:none; border:none; color:#ef4444; font-size:11px; cursor:pointer; text-decoration:underline;">Reset Cut</button>
     </div>
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:10px;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:7px;">
       <div style="display:flex; gap:4px; flex:1;">
         <button id="cut-axis-x" class="axis-selector-btn">X-Cut</button>
         <button id="cut-axis-y" class="axis-selector-btn">Y-Cut</button>
@@ -521,40 +467,35 @@
       </div>
       <button id="btn-cut-flip" class="btn-action" style="padding:5px 8px; font-size:10.5px; border-color:#0d9488; color:#0d9488;">Flip Side</button>
     </div>
-    <div style="display:flex; align-items:center; gap:8px; background:#f8fafc; padding:8px 10px; border-radius:6px; border:1px solid #cbd5e1;">
+    <div style="display:flex; align-items:center; gap:8px; background:#f8fafc; padding:6px 8px; border-radius:6px; border:1px solid #cbd5e1;">
       <input type="range" id="cut-slider" class="cut-slider-range" min="0" max="100" value="100">
       <input type="number" id="cut-manual-input" class="cut-input-box" placeholder="0.0" step="any">
       <button id="btn-cut-go" class="btn-cut-go">GO</button>
     </div>
   </div>
 
-  <!-- INSPECT PANEL WITH MULTI-SELECT SEARCH & SINGLE-LINE L x B x T -->
+  <!-- COMPACT INSPECT PANEL (LENS BUTTON + 2-ROW META + LxBxT) -->
   <div id="inspect-panel" class="panel-bottom panel-inspect hud-glass">
     <div class="panel-head">
       <span class="panel-title" style="color:#e11d48;">Part Dimensions &amp; Weight</span>
-      <div style="display:flex; gap:10px; align-items:center;">
-        <label style="color:#059669; font-size:11px; font-weight:700; cursor:pointer; text-decoration:underline;">
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button type="button" id="btn-open-search-popup" class="btn-lens-search" title="Search Parts">
+          <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/></svg>
+        </button>
+        <label style="color:#059669; font-size:11px; font-weight:800; cursor:pointer; text-decoration:underline;">
           +COG
           <input type="file" id="cog-file-input-inspect" style="display:none;">
         </label>
-        <button id="btn-clear-lines" style="background:none; border:none; color:#64748b; font-size:11px; cursor:pointer; text-decoration:underline;">Clear Lines</button>
+        <button id="btn-clear-lines" style="background:none; border:none; color:#94a3b8; font-size:11px; font-weight:700; cursor:pointer; text-decoration:underline;">Clear</button>
       </div>
     </div>
 
-    <!-- SMART MULTI-SELECT SEARCH BAR -->
-    <div class="inspect-search-wrap">
-      <div id="inspect-search-results"></div>
-      <div class="inspect-search-row">
-        <input type="text" id="inspect-search-input" placeholder="🔍 Search &amp; Tick Parts (e.g. W67, Bulkhead Fr. 164)..." autocomplete="off">
-        <button type="button" id="btn-clear-search" style="padding:0 10px; border-radius:6px; border:1px solid #cbd5e1; background:#f1f5f9; color:#475569; font-size:11px; font-weight:700; cursor:pointer;">✕</button>
-      </div>
-    </div>
-
+    <!-- 2-ROW MERGED METADATA BOX -->
     <div class="part-meta-box">
-      <div class="part-meta-item" style="grid-column: span 2;"><b>Part / Drg:</b> <span id="meta-part-name" style="color:#0284c7; font-weight:800;">None</span></div>
-      <div class="part-meta-item"><b>Panel/Layer:</b> <span id="meta-part-layer" style="color:#0f172a;">--</span></div>
-      <div class="part-meta-item" style="text-align:right;"><b>Weight:</b> <span id="meta-part-weight" style="color:#059669; font-weight:800;">--</span></div>
-      <div class="part-meta-item" style="grid-column: span 2;"><b>COG / Desc:</b> <span id="meta-part-perim" style="color:#d97706; font-weight:800;">--</span></div>
+      <div class="part-meta-item"><b>Part:</b> <span id="meta-part-name" style="color:#0284c7; font-weight:800;">None</span></div>
+      <div class="part-meta-item" style="text-align:right;"><b>Wt:</b> <span id="meta-part-weight" style="color:#059669; font-weight:800;">--</span></div>
+      <div class="part-meta-item"><b>Pnl/Lyr:</b> <span id="meta-part-layer" style="color:#0f172a;">--</span></div>
+      <div class="part-meta-item" style="text-align:right;"><b>Desc:</b> <span id="meta-part-perim" style="color:#d97706; font-weight:800;">--</span></div>
     </div>
 
     <!-- SINGLE-LINE L x B x T (X,Y,Z) WITH CLICKABLE AXIS LINES -->
@@ -565,10 +506,22 @@
       <span id="part-lbt-val">---</span>
     </div>
 
-    <div style="display:flex; gap:8px;">
-      <button id="btn-hide-part" style="flex:1; padding:7px; font-size:11px; font-weight:700; border-radius:4px; background:#ffe4e6; color:#e11d48; border:1px solid #fecdd3; cursor:pointer;">Hide Part</button>
-      <button id="btn-isolate-part" style="flex:1; padding:7px; font-size:11px; font-weight:700; border-radius:4px; background:#fef3c7; color:#d97706; border:1px solid #fde68a; cursor:pointer;">Isolate Part</button>
-      <button id="btn-unhide-all" style="padding:7px 12px; font-size:11px; font-weight:700; border-radius:4px; background:#e0f2fe; color:#0284c7; border:1px solid #bae6fd; cursor:pointer;">Show All</button>
+    <div style="display:flex; gap:6px;">
+      <button id="btn-hide-part" style="flex:1; padding:5px 6px; font-size:11px; font-weight:800; border-radius:4px; background:#ffe4e6; color:#e11d48; border:1px solid #fecdd3; cursor:pointer;">Hide Part</button>
+      <button id="btn-isolate-part" style="flex:1; padding:5px 6px; font-size:11px; font-weight:800; border-radius:4px; background:#fef3c7; color:#d97706; border:1px solid #fde68a; cursor:pointer;">Isolate</button>
+      <button id="btn-unhide-all" style="padding:5px 10px; font-size:11px; font-weight:800; border-radius:4px; background:#e0f2fe; color:#0284c7; border:1px solid #bae6fd; cursor:pointer;">Show All</button>
+    </div>
+  </div>
+
+  <!-- TOP-ANCHORED SEARCH POPUP MODAL (STAYS ABOVE MOBILE KEYBOARD) -->
+  <div id="search-popup-modal">
+    <div class="search-popup-card">
+      <div class="search-popup-top">
+        <input type="text" id="inspect-search-input" placeholder="Search &amp; Tick Parts (e.g. W67, Bulkhead)..." autocomplete="off">
+        <button type="button" id="btn-clear-search" title="Clear &amp; Show All">Reset</button>
+        <button type="button" id="btn-close-search-popup">Done</button>
+      </div>
+      <div id="inspect-search-results"></div>
     </div>
   </div>
 
@@ -590,7 +543,7 @@
 
   <div id="info-pill" class="info-pill-container" title="Click for details">
     <div class="info-pill-icon">i</div>
-    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 4.2.0</div>
+    <div class="info-pill-text">Created by <span>Vishnu Puthoor</span> • V 4.2.3</div>
   </div>
 
   <div id="loader">
@@ -680,29 +633,103 @@
   <!-- Separate Dedicated Hull Forming Engine -->
   <script src="forming-studio.js"></script>
 
-  <!-- Sync GO TO FORM / SEND TO FORM button safely -->
+  <!-- Sync GO TO FORM Button, Slide-Out Views Drawer & Top Search Popup -->
   <script>
     (function() {
-      const btn = document.getElementById('btn-forming-iso');
+      const btnForm = document.getElementById('btn-forming-iso');
       const partNameEl = document.getElementById('meta-part-name');
-      if (!btn || !partNameEl) return;
+      const drawer = document.getElementById('views-drawer');
+      const handle = document.getElementById('btn-views-drawer-toggle');
 
       function updateFormBtnState() {
+        if (!btnForm || !partNameEl) return;
         const name = partNameEl.innerText.trim();
         const isSelected = (name !== '' && name !== 'None' && name !== '---');
-        btn.style.display = 'inline-flex';
+        btnForm.style.display = 'inline-flex';
         if (isSelected) {
-          btn.innerText = 'SEND TO FORM';
-          btn.classList.add('send-mode');
+          btnForm.innerText = 'SEND TO FORM';
+          btnForm.classList.add('send-mode');
+          if (handle) handle.classList.add('send-ready');
         } else {
-          btn.innerText = 'GO TO FORM';
-          btn.classList.remove('send-mode');
+          btnForm.innerText = 'GO TO FORM';
+          btnForm.classList.remove('send-mode');
+          if (handle) handle.classList.remove('send-ready');
         }
       }
 
-      const obs = new MutationObserver(updateFormBtnState);
-      obs.observe(partNameEl, { childList: true, characterData: true, subtree: true });
-      updateFormBtnState();
+      if (partNameEl) {
+        const obs = new MutationObserver(updateFormBtnState);
+        obs.observe(partNameEl, { childList: true, characterData: true, subtree: true });
+        updateFormBtnState();
+      }
+
+      // Slide-Out Right Views Drawer (Tap + Swipe Left/Right)
+      if (drawer && handle) {
+        function setDrawerOpen(open) {
+          drawer.classList.toggle('open', open);
+          handle.textContent = open ? '▶' : '◀';
+        }
+        handle.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setDrawerOpen(!drawer.classList.contains('open'));
+        });
+
+        let touchStartX = 0;
+        drawer.addEventListener('touchstart', (e) => {
+          if (e.touches && e.touches[0]) touchStartX = e.touches[0].clientX;
+        }, { passive: true });
+        drawer.addEventListener('touchend', (e) => {
+          if (!e.changedTouches || !e.changedTouches[0]) return;
+          const dx = e.changedTouches[0].clientX - touchStartX;
+          if (dx < -28) setDrawerOpen(true);
+          else if (dx > 28) setDrawerOpen(false);
+        }, { passive: true });
+      }
+
+      // Top-Anchored Search Popup Modal (Above Keyboard)
+      const searchModal = document.getElementById('search-popup-modal');
+      const openSearchBtn = document.getElementById('btn-open-search-popup');
+      const closeSearchBtn = document.getElementById('btn-close-search-popup');
+      const searchInp = document.getElementById('inspect-search-input');
+      const searchRes = document.getElementById('inspect-search-results');
+
+      if (searchModal && openSearchBtn && searchInp && searchRes) {
+        function syncLensHighlight() {
+          const hasQuery = searchInp.value.trim().length > 0;
+          const hasTicks = Boolean(searchRes.querySelector('input[type="checkbox"]:checked'));
+          openSearchBtn.classList.toggle('has-filter', hasQuery || hasTicks);
+        }
+
+        function openSearchPopup() {
+          searchModal.style.display = 'flex';
+          setTimeout(() => {
+            searchInp.focus();
+            searchInp.dispatchEvent(new Event('focus'));
+          }, 50);
+        }
+
+        function closeSearchPopup() {
+          searchModal.style.display = 'none';
+          searchInp.blur();
+          syncLensHighlight();
+        }
+
+        openSearchBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openSearchPopup();
+        });
+        if (closeSearchBtn) closeSearchBtn.addEventListener('click', closeSearchPopup);
+        searchModal.addEventListener('click', (e) => {
+          if (e.target === searchModal) closeSearchPopup();
+        });
+        searchRes.addEventListener('click', () => {
+          setTimeout(() => {
+            syncLensHighlight();
+            if (searchRes.style.display === 'none') closeSearchPopup();
+          }, 0);
+        });
+        searchInp.addEventListener('input', syncLensHighlight);
+      }
     })();
   </script>
 
