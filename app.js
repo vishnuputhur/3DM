@@ -121,6 +121,316 @@ function getImporterContext() {
   };
 }
 
+// ── Free 360° Screen-Space Quaternion CAD Controller (Zero Pole Lock + Unlimited Zoom) ──
+function createFreeCadControls(cam, dom) {
+  const target = new THREE.Vector3();
+  const state = {
+    enabled: true,
+    enableDamping: true,
+    dampingFactor: 0.14,
+    rotateSpeed: 0.85,
+    zoomSpeed: 1.0,
+    panSpeed: 1.0,
+    mode: 'orbit',
+    target
+  };
+
+  let velRotX = 0, velRotY = 0;
+  const activePointers = new Map();
+  let lastPinchDist = 0;
+  let lastPinchMid = null;
+  let isRightPanning = false;
+
+  const _offset = new THREE.Vector3();
+  const _fwd = new THREE.Vector3();
+  const _right = new THREE.Vector3();
+  const _up = new THREE.Vector3();
+  const _qX = new THREE.Quaternion();
+  const _qY = new THREE.Quaternion();
+  const _q = new THREE.Quaternion();
+  const _panVec = new THREE.Vector3();
+
+  function getModelDiag() {
+    if (!modelBBox.isEmpty()) {
+      const d = modelBBox.getSize(new THREE.Vector3()).length();
+      if (d > 0) return d;
+    }
+    return 5000;
+  }
+
+  function applyRotationDelta(dx, dy) {
+    const h = Math.max(dom.clientHeight || window.innerHeight || 600, 200);
+    const speed = Math.abs(state.rotateSpeed || 0.85);
+    const scale = (Math.PI * 1.45 * speed) / h;
+
+    if (state.mode === 'look') {
+      _offset.subVectors(target, cam.position);
+      const dist = Math.max(_offset.length(), 10);
+      _fwd.copy(_offset).divideScalar(dist);
+      _up.copy(cam.up).normalize();
+      _right.crossVectors(_fwd, _up);
+      if (_right.lengthSq() < 1e-8) _right.set(1, 0, 0);
+      else _right.normalize();
+      _up.crossVectors(_right, _fwd).normalize();
+
+      const ax = dx * scale * 0.55;
+      const ay = dy * scale * 0.55;
+      _qX.setFromAxisAngle(_up, ax);
+      _qY.setFromAxisAngle(_right, ay);
+      _q.multiplyQuaternions(_qX, _qY);
+
+      _offset.applyQuaternion(_q);
+      cam.up.copy(_up).applyQuaternion(_q).normalize();
+      target.copy(cam.position).add(_offset);
+      cam.lookAt(target);
+      return;
+    }
+
+    _offset.subVectors(cam.position, target);
+    const dist = _offset.length();
+    if (dist < 1e-5) return;
+
+    _fwd.copy(_offset).negate().divideScalar(dist);
+    _up.copy(cam.up).normalize();
+    _right.crossVectors(_fwd, _up);
+    if (_right.lengthSq() < 1e-8) {
+      _right.set(1, 0, 0);
+      if (Math.abs(_right.dot(_fwd)) > 0.9) _right.set(0, 1, 0);
+      _right.crossVectors(_fwd, _right).normalize();
+    } else {
+      _right.normalize();
+    }
+    _up.crossVectors(_right, _fwd).normalize();
+
+    // Drag right (dx > 0) -> front of unit turns RIGHT; Drag down (dy > 0) -> turns DOWN
+    const ax = -dx * scale;
+    const ay = -dy * scale;
+    _qX.setFromAxisAngle(_up, ax);
+    _qY.setFromAxisAngle(_right, ay);
+    _q.multiplyQuaternions(_qX, _qY);
+
+    _offset.applyQuaternion(_q);
+    cam.up.copy(_up).applyQuaternion(_q).normalize();
+    cam.position.copy(target).add(_offset);
+    cam.lookAt(target);
+  }
+
+  function applyPanDelta(dx, dy) {
+    const diag = getModelDiag();
+    _offset.subVectors(cam.position, target);
+    const dist = Math.max(_offset.length(), Math.max(diag * 0.015, 50));
+
+    _fwd.subVectors(target, cam.position);
+    if (_fwd.lengthSq() < 1e-8) _fwd.set(0, 1, 0);
+    else _fwd.normalize();
+
+    _up.copy(cam.up).normalize();
+    _right.crossVectors(_fwd, _up);
+    if (_right.lengthSq() < 1e-8) _right.set(1, 0, 0);
+    else _right.normalize();
+    _up.crossVectors(_right, _fwd).normalize();
+
+    const h = Math.max(dom.clientHeight || window.innerHeight || 600, 200);
+    const halfFovRad = THREE.MathUtils.degToRad(cam.fov * 0.5);
+    const worldPerPx = (2 * dist * Math.tan(halfFovRad) / h) * state.panSpeed;
+
+    _panVec.set(0, 0, 0)
+      .addScaledVector(_right, -dx * worldPerPx)
+      .addScaledVector(_up, dy * worldPerPx);
+
+    cam.position.add(_panVec);
+    target.add(_panVec);
+  }
+
+  function updateNearFar() {
+    const diag = getModelDiag();
+    const dist = cam.position.distanceTo(target);
+    const nextNear = Math.max(0.5, Math.min(dist * 0.015, diag * 0.0008, 12));
+    const nextFar = Math.max(diag * 25, dist * 12, 200000);
+    if (Math.abs(cam.near - nextNear) > nextNear * 0.15 || Math.abs(cam.far - nextFar) > nextFar * 0.2) {
+      cam.near = nextNear;
+      cam.far = nextFar;
+      cam.updateProjectionMatrix();
+    }
+  }
+
+  function applyZoomFactor(scaleFactor) {
+    if (!isFinite(scaleFactor) || scaleFactor <= 0) return;
+    const diag = getModelDiag();
+    const pushThreshold = Math.max(diag * 0.012, 30);
+    const maxDist = Math.max(diag * 14, 250000);
+
+    _offset.subVectors(cam.position, target);
+    const dist = _offset.length();
+    if (dist < 1e-6) return;
+
+    _fwd.copy(_offset).negate().divideScalar(dist);
+
+    if (scaleFactor < 1) {
+      if (state.mode === 'look') {
+        const step = (1 - scaleFactor) * Math.max(diag * 0.08, 120);
+        cam.position.addScaledVector(_fwd, step);
+        target.addScaledVector(_fwd, step);
+      } else {
+        const nextDist = dist * scaleFactor;
+        if (nextDist >= pushThreshold) {
+          _offset.multiplyScalar(scaleFactor);
+          cam.position.copy(target).add(_offset);
+        } else {
+          const remainPush = (pushThreshold - nextDist) + (1 - scaleFactor) * Math.max(pushThreshold * 0.65, 25);
+          _offset.setLength(pushThreshold);
+          target.addScaledVector(_fwd, remainPush);
+          cam.position.copy(target).add(_offset);
+        }
+      }
+    } else {
+      if (state.mode === 'look') {
+        const step = (scaleFactor - 1) * Math.max(diag * 0.08, 120);
+        cam.position.addScaledVector(_fwd, -step);
+        target.addScaledVector(_fwd, -step);
+      } else {
+        const nextDist = Math.min(dist * scaleFactor, maxDist);
+        _offset.setLength(nextDist);
+        cam.position.copy(target).add(_offset);
+      }
+    }
+
+    updateNearFar();
+  }
+
+  function stopMomentum() {
+    velRotX = 0;
+    velRotY = 0;
+  }
+
+  function getTwoPointerMetrics() {
+    const pts = Array.from(activePointers.values());
+    if (pts.length < 2) return null;
+    const p0 = pts[0], p1 = pts[1];
+    return {
+      dist: Math.hypot(p1.x - p0.x, p1.y - p0.y),
+      midX: (p0.x + p1.x) * 0.5,
+      midY: (p0.y + p1.y) * 0.5
+    };
+  }
+
+  dom.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  dom.addEventListener('pointerdown', (e) => {
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, type: e.pointerType });
+    stopMomentum();
+
+    if (activePointers.size === 1) {
+      isRightPanning = (e.pointerType === 'mouse' && (e.button === 2 || e.button === 1));
+      lastPinchDist = 0;
+      lastPinchMid = null;
+    } else if (activePointers.size >= 2) {
+      cancelPickTimer();
+      isRightPanning = false;
+      const m = getTwoPointerMetrics();
+      if (m) {
+        lastPinchDist = m.dist;
+        lastPinchMid = { x: m.midX, y: m.midY };
+      }
+    }
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    const rec = activePointers.get(e.pointerId);
+    const prevX = rec.x, prevY = rec.y;
+    rec.x = e.clientX;
+    rec.y = e.clientY;
+
+    if (!state.enabled) return;
+
+    if (activePointers.size === 1) {
+      const dx = e.clientX - prevX;
+      const dy = e.clientY - prevY;
+      if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
+
+      if (isRightPanning || e.shiftKey) {
+        applyPanDelta(dx, dy);
+      } else {
+        applyRotationDelta(dx, dy);
+        velRotX = dx;
+        velRotY = dy;
+      }
+    } else if (activePointers.size >= 2) {
+      const m = getTwoPointerMetrics();
+      if (!m) return;
+
+      if (lastPinchMid) {
+        const panDx = m.midX - lastPinchMid.x;
+        const panDy = m.midY - lastPinchMid.y;
+        if (Math.abs(panDx) > 0.05 || Math.abs(panDy) > 0.05) {
+          applyPanDelta(panDx, panDy);
+        }
+      }
+
+      if (lastPinchDist > 8 && m.dist > 8) {
+        const ratio = Math.pow(lastPinchDist / m.dist, state.zoomSpeed);
+        if (Math.abs(ratio - 1) > 0.001) {
+          applyZoomFactor(THREE.MathUtils.clamp(ratio, 0.72, 1.38));
+        }
+      }
+
+      lastPinchDist = m.dist;
+      lastPinchMid = { x: m.midX, y: m.midY };
+    }
+  });
+
+  function onPointerEnd(e) {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.delete(e.pointerId);
+    if (activePointers.size === 1) {
+      lastPinchDist = 0;
+      lastPinchMid = null;
+      stopMomentum();
+    } else if (activePointers.size === 0) {
+      lastPinchDist = 0;
+      lastPinchMid = null;
+      isRightPanning = false;
+    }
+  }
+
+  window.addEventListener('pointerup', onPointerEnd);
+  window.addEventListener('pointercancel', onPointerEnd);
+
+  dom.addEventListener('wheel', (e) => {
+    if (!state.enabled) return;
+    e.preventDefault();
+    stopMomentum();
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 24;
+    else if (e.deltaMode === 2) dy *= 300;
+    const clamped = THREE.MathUtils.clamp(dy, -220, 220);
+    const factor = Math.pow(1.0016, clamped * state.zoomSpeed);
+    applyZoomFactor(factor);
+  }, { passive: false });
+
+  state.update = () => {
+    if (state.enabled && state.enableDamping && activePointers.size === 0) {
+      if (Math.abs(velRotX) > 0.08 || Math.abs(velRotY) > 0.08) {
+        applyRotationDelta(velRotX, velRotY);
+        const decay = 1 - Math.min(Math.max(state.dampingFactor, 0.02), 0.5);
+        velRotX *= decay;
+        velRotY *= decay;
+      } else {
+        velRotX = 0;
+        velRotY = 0;
+      }
+    }
+    cam.lookAt(target);
+    updateNearFar();
+  };
+
+  state.stopMomentum = stopMomentum;
+  state.saveState = stopMomentum;
+  state.reset = stopMomentum;
+  return state;
+}
+
 // ── IndexedDB (Case-Insensitive Deduplicated Storage) & Embedded .VTS2 ViewState ──
 const DB_NAME = 'VTSoft_3DM_Storage';
 const DB_VERSION = 3;
@@ -383,7 +693,7 @@ function initThree() {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x000000);
 
-  camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 5, 500000);
+  camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 2, 500000);
   camera.up.set(0, 0, 1);
   camera.position.set(4000, -4000, 3000);
 
@@ -394,13 +704,7 @@ function initThree() {
   renderer.localClippingEnabled = true;
   container.appendChild(renderer.domElement);
 
-  controls = new THREE.OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.rotateSpeed = 0.65;
-  controls.zoomSpeed = 1.1;
-  controls.panSpeed = 0.8;
-  controls.screenSpacePanning = true;
+  controls = createFreeCadControls(camera, renderer.domElement);
 
   ambientLight = new THREE.AmbientLight(0xffffff, 0.28);
   scene.add(ambientLight);
@@ -697,14 +1001,16 @@ function findCenterScreenHitPoint() {
 
 function setNavigationMode(mode) {
   navMode = mode;
+  controls.mode = mode;
+  controls.stopMomentum();
   const btnNav = document.getElementById('btn-freeze-orbit');
 
   if (mode === 'orbit') {
-    controls.rotateSpeed = 0.65;
+    controls.rotateSpeed = 0.85;
     if (!modelBBox.isEmpty()) controls.target.copy(modelBBox.getCenter(new THREE.Vector3()));
     if (btnNav) { btnNav.innerText = 'ORBIT'; btnNav.classList.remove('active-freeze', 'active-xray'); }
   } else if (mode === 'pivot') {
-    controls.rotateSpeed = 0.65;
+    controls.rotateSpeed = 0.85;
     const hitPt = findCenterScreenHitPoint();
     if (hitPt) { controls.target.copy(hitPt); showTemporaryPivotPin(hitPt); }
     else {
@@ -716,8 +1022,8 @@ function setNavigationMode(mode) {
   } else if (mode === 'look') {
     const fwd = new THREE.Vector3();
     camera.getWorldDirection(fwd);
-    controls.target.copy(camera.position).addScaledVector(fwd, 10);
-    controls.rotateSpeed = -0.35;
+    controls.target.copy(camera.position).addScaledVector(fwd, 200);
+    controls.rotateSpeed = 0.85;
     if (btnNav) { btnNav.innerText = 'LOOK'; btnNav.classList.remove('active-xray'); btnNav.classList.add('active-freeze'); }
   }
 
@@ -729,9 +1035,12 @@ function setCameraView(preset) {
   const bbox = new THREE.Box3().setFromObject(modelRoot);
   if (bbox.isEmpty()) return;
 
+  controls.stopMomentum();
+
   if (navMode !== 'orbit') {
     navMode = 'orbit';
-    controls.rotateSpeed = 0.65;
+    controls.mode = 'orbit';
+    controls.rotateSpeed = 0.85;
     const btnNav = document.getElementById('btn-freeze-orbit');
     if (btnNav) { btnNav.innerText = 'ORBIT'; btnNav.classList.remove('active-freeze', 'active-xray'); }
   }
@@ -983,26 +1292,13 @@ function captureLoupeCameraSnapshot() {
 function lockCameraToLoupeSnapshot() {
   if (!camera || !controls) return;
   controls.enabled = false;
-  if (hasLoupeCamSnapshot) {
-    camera.position.copy(loupeSavedCamPos);
-    controls.target.copy(loupeSavedTarget);
-    camera.up.copy(loupeSavedUp);
-  }
-  const prevDamp = controls.enableDamping;
-  controls.enableDamping = false;
-  if (typeof controls.saveState === 'function' && typeof controls.reset === 'function') {
-    controls.saveState();
-    controls.reset();
-  } else {
-    controls.update();
-  }
+  controls.stopMomentum();
   if (hasLoupeCamSnapshot) {
     camera.position.copy(loupeSavedCamPos);
     controls.target.copy(loupeSavedTarget);
     camera.up.copy(loupeSavedUp);
     camera.lookAt(controls.target);
   }
-  controls.enableDamping = prevDamp;
 }
 
 function hideHoldRing() {
@@ -1529,6 +1825,7 @@ function jumpToInputCoordinates() {
   }
   const targetPt = new THREE.Vector3(x, y, z);
   registerCoordinatePoint(targetPt);
+  controls.stopMomentum();
   controls.target.copy(targetPt);
   controls.update();
 }
@@ -1677,6 +1974,7 @@ function applyMultiSelectionVisibility(latestMesh = null) {
     const size = combinedBox.getSize(new THREE.Vector3());
     const dist = Math.max(size.x, size.y, size.z, 250) * 2.2;
 
+    controls.stopMomentum();
     controls.target.copy(center);
     camera.up.set(0, 0, 1);
     camera.position.set(center.x + dist * 0.85, center.y - dist * 0.85, center.z + dist * 0.75);
@@ -1701,6 +1999,7 @@ function isolateAndZoomToPart(targetMesh) {
     const size = box.getSize(new THREE.Vector3());
     const dist = Math.max(size.x, size.y, size.z, 250) * 2.2;
 
+    controls.stopMomentum();
     controls.target.copy(center);
     camera.up.set(0, 0, 1);
     camera.position.set(center.x + dist * 0.85, center.y - dist * 0.85, center.z + dist * 0.75);
@@ -2327,6 +2626,7 @@ function setupEvents() {
     } else if (currentMode === 'view' && navMode === 'pivot' && isStationaryTap) {
       const snap = findMagneticSnapPoint(e.clientX, e.clientY);
       if (snap && snap.point) {
+        controls.stopMomentum();
         controls.target.copy(snap.point);
         controls.update();
         showTemporaryPivotPin(snap.point);
